@@ -33,6 +33,8 @@ If you have several network adapters, use **Connect** on the host page to switch
 
 By default, httpdir shares the current directory on port 8000 and creates `Received` inside it when the first upload finishes. Anyone in the session can download those files. Use `-d` to put incoming files elsewhere.
 
+If two uploads have the same name, httpdir keeps both and adds ` (1)` to the second name. Use `--collision reject` to keep the first file or `--collision overwrite` to keep the last one to finish.
+
 > [!WARNING]
 > HTTP traffic is unencrypted. Use a trusted network and share only what you intend to make available.
 

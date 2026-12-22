@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_urlsafe
 
-from werkzeug.exceptions import abort
+from werkzeug.exceptions import Conflict, abort
 
 from .config import CHUNK
 from .storage import TEMP, Storage
@@ -177,7 +177,12 @@ class Session:
                     self.check_transfer()
                     if not device.host and device.ip in self.blocked:
                         abort(403)
-                    dest = self.storage.publish(item.path, item.name)
+                    try:
+                        dest = self.storage.publish(item.path, item.name)
+                    except Conflict:
+                        item.path.unlink(missing_ok=True)
+                        del self.uploads[key]
+                        raise
                     item.saved = dest.relative_to(self.cfg.destination).as_posix()
                     self.done(device, "Upload", item.saved, item.size)
             item.offset += len(chunk)

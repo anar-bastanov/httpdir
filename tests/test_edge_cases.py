@@ -196,11 +196,32 @@ def test_two_tabs_replay_and_cancel(shared_dir):
     assert not list(shared_dir.glob(".httpdir-*"))
 
 
-def test_race_separate_servers(shared_dir):
-    a, b = (Browser(create_app(Config(shared_dir, shared_dir))) for _ in range(2))
-    x, y = a.start("same.txt", 1), b.start("same.txt", 1)
-    assert race(lambda: a.put(x, b"a"), lambda: b.put(y, b"b")) == [200, 200]
-    assert {p.read_bytes() for p in shared_dir.iterdir()} == {b"a", b"b"}
+@pytest.mark.parametrize("separate_servers", [False, True])
+@pytest.mark.parametrize("policy", ["rename", "reject", "overwrite"])
+def test_collision_on_last_chunk(shared_dir, policy, separate_servers):
+    inbox = shared_dir / "Received"
+    cfg = Config(shared_dir, inbox, collision=policy)
+    app = create_app(cfg)
+    first = Browser(app)
+    second = Browser(create_app(cfg) if separate_servers else app)
+    a = first.start("photos/same.txt", 6)
+    b = second.start("photos/same.txt", 6)
+    assert first.put(a, b"abc").status_code == 200
+    assert second.put(b, b"123").status_code == 200
+
+    results = race(lambda: first.put(a, b"def", 3), lambda: second.put(b, b"456", 3))
+    assert results == ([200, 409] if policy == "reject" else [200, 200])
+    files = {p.name: p.read_bytes() for p in (inbox / "photos").iterdir()}
+    if policy == "rename":
+        assert set(files) == {"same.txt", "same (1).txt"}
+        assert set(files.values()) == {b"abcdef", b"123456"}
+    else:
+        assert set(files) == {"same.txt"}
+        assert files["same.txt"] in {b"abcdef", b"123456"}
+
+    for user in (first, second):
+        assert all(item.saved for item in user.session.uploads.values())
+    assert not list(shared_dir.rglob(".httpdir-*"))
 
 
 def test_once_only_one_commit(shared_dir):

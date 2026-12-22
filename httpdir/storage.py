@@ -4,6 +4,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -181,10 +182,8 @@ class Storage:
     def publish(self, temp, name):
         dest = self.target(name, create=True)
         if self.cfg.collision == "overwrite":
-            if dest.is_dir():
-                abort(409, "A directory already has that name.")
-            temp.replace(dest)
-            return dest
+            return self._replace(temp, dest)
+
         for n in range(10000):
             candidate = (
                 dest if not n else dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
@@ -202,6 +201,22 @@ class Storage:
                 if self.cfg.collision == "reject":
                     abort(409, "A file with this name already exists.")
         abort(409, "Too many duplicate names.")
+
+    @staticmethod
+    def _replace(temp, dest):
+        if dest.is_dir():
+            abort(409, "A directory already has that name.")
+
+        # Windows can keep a competing rename's handle open briefly.
+        for delay in (0.005, 0.02, 0.05):
+            try:
+                return temp.replace(dest)
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
+
+        return temp.replace(dest)
 
 
 class Sink:
