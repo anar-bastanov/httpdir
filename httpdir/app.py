@@ -501,8 +501,6 @@ def create_app(cfg):
                 with state.lock:
                     state.busy -= 1
                     state.touch()
-        item = state.pending(g.device, key)
-        with item.lock:
-            return {"offset": item.offset, "saved": item.saved}
+        return state.progress(g.device, key)
 
     return app

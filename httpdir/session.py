@@ -36,6 +36,7 @@ class Device:
 @dataclass
 class Upload:
     path: Path
+    identity: os.stat_result
     name: str
     size: int
     owner: str
@@ -43,6 +44,44 @@ class Upload:
     saved: str | None = None
     touched: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def matches(self, size):
+        try:
+            info = self.path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+        return (
+            os.path.samestat(info, self.identity) and size <= info.st_size <= self.size
+        )
+
+    def write(self, chunk):
+        try:
+            with self.path.open("r+b") as file:
+                info = os.fstat(file.fileno())
+                if (
+                    not os.path.samestat(info, self.identity)
+                    or info.st_size < self.offset
+                ):
+                    return False
+
+                file.seek(self.offset)
+                file.write(chunk)
+                file.truncate()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+
+        return True
+
+    def discard(self):
+        if self.saved is not None:
+            return
+
+        try:
+            if os.path.samestat(self.path.lstat(), self.identity):
+                self.path.unlink()
+        except (FileNotFoundError, NotADirectoryError):
+            pass
 
 
 def read_notes(path):
@@ -147,9 +186,8 @@ class Session:
             if self.cfg.collision == "reject" and dest.exists():
                 abort(409, "A file with this name already exists.")
             key = token()
-            self.uploads[key] = Upload(
-                self.storage.temporary(dest), name, size, device.id
-            )
+            path, identity = self.storage.temporary(dest)
+            self.uploads[key] = Upload(path, identity, name, size, device.id)
             return key
 
     def pending(self, device, key):
@@ -159,6 +197,20 @@ class Session:
                 abort(404, "Upload expired. Restart the transfer.")
             return item
 
+    def _lost(self, key, item):
+        with self.lock:
+            item.discard()
+            del self.uploads[key]
+        abort(410, "The partial file was lost. Restart the upload.")
+
+    def progress(self, device, key):
+        item = self.pending(device, key)
+        with item.lock:
+            self.pending(device, key)
+            if item.saved is None and not item.matches(item.offset):
+                self._lost(key, item)
+            return {"offset": item.offset, "saved": item.saved}
+
     def append(self, device, key, offset, chunk):
         item = self.pending(device, key)
         with item.lock:
@@ -167,22 +219,29 @@ class Session:
                 abort(409, "Upload offset changed. Resume to retry.")
             if len(chunk) > CHUNK or (not chunk and item.size):
                 abort(400)
-            with item.path.open("r+b") as f:
-                f.seek(offset)
-                f.write(chunk)
-                f.truncate()
+            if not item.write(chunk):
+                self._lost(key, item)
+
             item.touched = time.monotonic()
             if offset + len(chunk) == item.size:
                 with self.lock:
                     self.check_transfer()
                     if not device.host and device.ip in self.blocked:
                         abort(403)
+
+                    if not item.matches(item.size):
+                        self._lost(key, item)
                     try:
                         dest = self.storage.publish(item.path, item.name)
                     except Conflict:
-                        item.path.unlink(missing_ok=True)
+                        item.discard()
                         del self.uploads[key]
                         raise
+                    except (FileNotFoundError, NotADirectoryError):
+                        if not item.matches(item.size):
+                            self._lost(key, item)
+                        raise
+
                     item.saved = dest.relative_to(self.cfg.destination).as_posix()
                     self.done(device, "Upload", item.saved, item.size)
             item.offset += len(chunk)
@@ -191,9 +250,10 @@ class Session:
     def cancel(self, device, key):
         item = self.pending(device, key)
         with item.lock, self.lock:
+            self.pending(device, key)
             if item.saved:
                 abort(409, "Upload already completed.")
-            item.path.unlink(missing_ok=True)
+            item.discard()
             self.uploads.pop(key, None)
             return item.name
 
@@ -204,7 +264,7 @@ class Session:
                 expired = current - item.touched > (120 if item.saved else 3600)
                 if (shutdown or expired) and item.lock.acquire(blocking=False):
                     try:
-                        item.path.unlink(missing_ok=True)
+                        item.discard()
                         del self.uploads[key]
                     except OSError:
                         pass

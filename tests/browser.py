@@ -11,7 +11,7 @@ from cheroot.wsgi import Server
 from playwright.sync_api import expect, sync_playwright
 
 from httpdir.app import create_app
-from httpdir.config import Config
+from httpdir.config import CHUNK, Config
 
 from .layout import check_layout
 
@@ -54,6 +54,35 @@ def check_editor(page, device):
     page.click('[data-view="text"]')
     expect(page.locator("#wrap-lines")).not_to_be_checked()
     page.check("#wrap-lines")
+
+
+def check_upload_restart(page, root, session):
+    page.click('[data-view="files"]')
+    payload = b"a" * CHUNK + b"end"
+    attempts = []
+
+    def remove_partial(route):
+        key = route.request.url.split("/")[-1].split("?")[0]
+        upload = session.uploads[key]
+        assert upload.path.parent == root and upload.offset == CHUNK
+        attempts.append(key)
+        if len(attempts) <= 2:
+            upload.path.unlink()
+        route.continue_()
+
+    page.route(f"**/uploads/*?offset={CHUNK}", remove_partial)
+    page.set_input_files(
+        "#fileInput",
+        {"name": "restart.txt", "mimeType": "text/plain", "buffer": payload},
+    )
+    page.click("#queue")
+    resume = page.get_by_role("button", name="Resume")
+    expect(resume).to_be_visible(timeout=15000)
+    assert len(set(attempts)) == 2
+    assert not (root / "restart.txt").exists()
+    resume.click()
+    expect(page.locator(".job")).to_have_count(0, timeout=15000)
+    assert (root / "restart.txt").read_bytes() == payload
 
 
 def exercise(root):
@@ -210,6 +239,7 @@ def exercise(root):
             check_layout(pc, root)
             check_editor(pc, "desktop")
             check_editor(phone, "phone")
+            check_upload_restart(phone, root, session)
             assert not errors, errors
             b.close()
             print("Browser checks passed")

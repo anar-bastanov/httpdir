@@ -360,8 +360,12 @@ function chunk(job,start,end){
       job.sent=start+e.loaded;
       progress(job);
     };
-    xhr.onload=()=>xhr.status===200 && xhr.response?resolve(xhr.response):
-      reject(new Error(xhr.response?.error||"Upload failed ("+xhr.status+")"));
+    xhr.onload=()=>{
+      if(xhr.status===200 && xhr.response) return resolve(xhr.response);
+      const error=new Error(xhr.response?.error||"Upload failed ("+xhr.status+")");
+      error.status=xhr.status;
+      reject(error);
+    };
     xhr.onabort=xhr.onerror=xhr.ontimeout=()=>reject(new Error("Interrupted"));
     xhr.send(job.file.slice(start,end));
   });
@@ -381,12 +385,24 @@ function pump(){
   }
   renderJobs();
 }
+async function resumeUpload(job){
+  if(job.id){
+    try{
+      return await api("uploads/"+job.id);
+    }catch(error){
+      if(error.status!==404) throw error;
+    }
+  }
+  if(job.mode==="active"){
+    const upload=await api("uploads",{name:job.name,size:job.file.size});
+    job.id=upload.id;
+  }
+  return {offset:0};
+}
 async function run(j){
   j.mode="active";
   try {
-    let result={offset:0};
-    if(!j.id) j.id=(await api("uploads",{name:j.name,size:j.file.size})).id;
-    else result=await api("uploads/"+j.id);
+    let result=await resumeUpload(j);
     j.started=performance.now();
     j.initial=j.sent=result.offset;
     while(!result.saved && j.mode==="active"){
@@ -401,9 +417,17 @@ async function run(j){
     }
   }catch(e){
     if(j.mode==="active"){
+      if(e.status===410 && j.id && !j.restarted){
+        j.id=null;
+        j.sent=0;
+        j.restarted=true;
+        j.mode="queued";
+        toast("Partial file lost. Restarting "+j.name);
+        return;
+      }
       j.mode="error";
       j.error=e.message;
-      if(e.status===404) j.id=null;
+      if(e.status===404 || e.status===410) j.id=null;
       toast(j.name+" · "+j.error);
     }
   }finally{
@@ -500,7 +524,7 @@ function renderJobs(){
     info.append(text);
     const actions=el("div","actions");
     if(j.mode==="active") actions.append(button("Pause",()=>{j.mode="paused";j.xhr?.abort();renderJobs();},"pause"));
-    if(["paused","error"].includes(j.mode)) actions.append(button("Resume",()=>{j.mode="queued";pump();},"play"));
+    if(["paused","error"].includes(j.mode)) actions.append(button("Resume",()=>{j.mode="queued";j.restarted=false;pump();},"play"));
     actions.append(button("Cancel",()=>{
       j.mode="cancelled";
       if(j.running) j.xhr?.abort(); else discard(j);

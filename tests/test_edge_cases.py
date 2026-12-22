@@ -224,6 +224,60 @@ def test_collision_on_last_chunk(shared_dir, policy, separate_servers):
     assert not list(shared_dir.rglob(".httpdir-*"))
 
 
+def test_deleted_inbox_between_uploads(shared_dir):
+    inbox = shared_dir / "Received"
+    user = Browser(create_app(Config(shared_dir, inbox)))
+    for data in (b"one", b"two"):
+        key = user.start("file", len(data))
+        assert user.put(key, data).status_code == 200
+        assert (inbox / "file").read_bytes() == data
+        (inbox / "file").unlink()
+        inbox.rmdir()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_partial_file_lost(shared_dir, resume):
+    inbox = shared_dir / "Received"
+    inbox.mkdir()
+    user = Browser(create_app(Config(shared_dir, inbox)))
+    key = user.start("file", 6)
+    assert user.put(key, b"abc").status_code == 200
+    partial = next(inbox.glob(".httpdir-*"))
+    partial.unlink()
+    inbox.rmdir()
+
+    response = user.request(key) if resume else user.put(key, b"def", 3)
+    assert response.status_code == 410
+    assert not user.session.uploads
+    assert not inbox.exists()
+    assert user.put(user.start("file", 6), b"abcdef").status_code == 200
+    assert (inbox / "file").read_bytes() == b"abcdef"
+
+
+def test_truncated_partial_cannot_publish(shared_dir):
+    user = Browser(create_app(Config(shared_dir, shared_dir)))
+    key = user.start("file", 6)
+    assert user.put(key, b"abc").status_code == 200
+    next(shared_dir.glob(".httpdir-*")).write_bytes(b"")
+    assert user.put(key, b"def", 3).status_code == 410
+    assert not list(shared_dir.iterdir())
+
+
+def test_replaced_partial_is_left_alone(shared_dir):
+    user = Browser(create_app(Config(shared_dir, shared_dir)))
+    key = user.start("file", 6)
+    assert user.put(key, b"abc").status_code == 200
+    partial = next(shared_dir.glob(".httpdir-*"))
+    replacement = shared_dir / "replacement"
+    replacement.write_bytes(b"xyz")
+    replacement.replace(partial)
+
+    assert user.put(key, b"def", 3).status_code == 410
+    user.session.sweep(shutdown=True)
+    assert partial.read_bytes() == b"xyz"
+    assert not (shared_dir / "file").exists()
+
+
 def test_once_only_one_commit(shared_dir):
     app = create_app(Config(shared_dir, shared_dir, once=True))
     a, b = Browser(app), Browser(app)

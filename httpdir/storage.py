@@ -177,7 +177,7 @@ class Storage:
         while folder != folder.parent and not folder.exists():
             folder = folder.parent
         with tempfile.NamedTemporaryFile(prefix=TEMP, dir=folder, delete=False) as f:
-            return Path(f.name)
+            return Path(f.name), os.fstat(f.fileno())
 
     def publish(self, temp, name):
         dest = self.target(name, create=True)
