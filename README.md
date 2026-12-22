@@ -28,7 +28,7 @@ Or simply run `httpdir`. Use `--open` to open the host page on your computer. Ke
 If you have several network adapters, use **Connect** on the host page to switch QR codes. You can also run `httpdir --qr 192.168.1.5` with your own IP or `httpdir --qr all` to print every code.
 
 * **Files** lets you upload multiple files, preview them and download selected files and folders as a ZIP.
-* **Text** lets you send links and snippets in either direction.
+* **Text** lets you send links and snippets in either direction. Turn off **Wrap lines** to scroll through long commands horizontally.
 * **Transfers** shows the transfer history and lets you pause, resume or cancel uploads. Keep the tab open to resume.
 
 By default, httpdir shares the current directory on port 8000 and creates `Received` inside it when the first upload finishes. Anyone in the session can download those files. Use `-d` to put incoming files elsewhere.

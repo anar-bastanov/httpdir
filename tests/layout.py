@@ -11,7 +11,7 @@ CHECK = """() => {
   const label = node => node.id || node.className || node.tagName;
   if (document.documentElement.scrollWidth > innerWidth + 1) issues.push("page overflow");
   for (const group of document.querySelectorAll(
-    '.bar, nav, .actions, .page-head, .tools, .row, #drop, .line, .end, .dialog-head, #selection, #crumbs'
+    '.bar, nav, .actions, .page-head, .tools, .row, #drop, .line, .end, .dialog-head, #selection, #crumbs, .editor, .text-heading, .position'
   )) {
     if (!visible(group)) continue;
     const children = [...group.children].filter(visible);
@@ -27,7 +27,7 @@ CHECK = """() => {
       }
     }
   }
-  for(const node of document.querySelectorAll('button, .filename, .note pre, dialog[open], .sort, #history')) {
+  for(const node of document.querySelectorAll('button, .filename, #text:not(.nowrap) .note pre, dialog[open], .sort, #history')) {
     if(visible(node) && node.scrollWidth > node.clientWidth+1) issues.push(label(node)+' clipped');
   }
   for (const item of document.querySelectorAll('#rows .row')) {
@@ -106,6 +106,9 @@ def check_layout(page, root):
         expect(page.locator(".note pre b")).to_have_count(0)
         page.fill("#message", "a" * 65000)
         inspect("text")
+        page.uncheck("#wrap-lines")
+        inspect("text without wrapping")
+        page.check("#wrap-lines")
         page.click('[data-view="activity"]')
         inspect("transfers")
     finally:

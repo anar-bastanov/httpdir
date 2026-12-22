@@ -159,21 +159,43 @@ input[type=checkbox] { margin: 0; accent-color: var(--accent); width: 1.05rem; h
 .glyph.folder { color: var(--folder); }
 .glyph.folder svg { fill: color-mix(in srgb, currentColor 14%, transparent); }
 .empty { text-align: center; padding: 2.25rem .5rem; border-bottom: 1px solid var(--line); }
-#composer {
-  border-radius: var(--radius); border: 1px solid var(--edge); padding: var(--pad);
-}
+.text-heading { display: flex; align-items: center; flex-wrap: wrap; width: 100%; column-gap: .75rem; }
+.text-heading p { width: 100%; }
+.wrap-lines { display: flex; align-items: center; gap: .5rem; min-height: 2.25rem; margin-left: auto; cursor: pointer; font-size: .875rem; }
+#composer { border-radius: var(--radius); border: 1px solid var(--edge); }
 #composer:has(textarea:focus) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-textarea {
+.editor {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--pad); padding: var(--pad) .5rem var(--pad) 0;
+}
+#message, #numbers, .note pre, .measure {
+  font: 1rem/1.5rem var(--mono); tab-size: 4; font-variant-ligatures: none;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+#text.nowrap :is(#message, .note pre, .measure) { white-space: pre; overflow-wrap: normal; }
+#numbers {
+  position: relative; overflow: hidden; width: 4ch; border-right: 1px solid var(--line);
+  color: var(--muted); user-select: none; text-align: right;
+}
+#numbers span { position: absolute; right: .75ch; white-space: pre; }
+#numbers .current { color: var(--accent); font-weight: bold; }
+.measure { position: absolute; visibility: hidden; pointer-events: none; inset: 0 auto auto 0; height: 0; overflow: hidden; }
+#message {
   display: block; border: 0; padding: 0; background: transparent;
-  width: 100%; min-height: 5rem; max-height: max(5rem, 40dvh); resize: vertical;
-  line-height: 1.55; font-size: 1rem;
+  width: 100%; min-height: 7.5rem; max-height: max(7.5rem, 40dvh); resize: vertical;
 }
 #composer:has(textarea:focus) textarea { outline: 0; }
 @supports (field-sizing: content) {
-  textarea { field-sizing: content; resize: none; }
+  #message { field-sizing: content; resize: none; }
 }
-.end { margin-top: .625rem; flex-wrap: wrap; font-size: .8125rem; gap: .75rem; }
-#characters { margin-right: auto; }
+.end {
+  flex-wrap: wrap; font-size: .8125rem; gap: .75rem; padding: .625rem .75rem .625rem var(--pad);
+  border-top: 1px solid var(--line);
+}
+.position {
+  display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .125rem 1.25rem; font-variant-numeric: tabular-nums;
+}
+#cursor, #characters { white-space: nowrap; }
 #send { min-width: min(100%,6rem); }
 #notes, #history { border-top: 1px solid var(--line); }
 .note, #history .line, #peers .line { padding: 1rem 0; border-bottom: 1px solid var(--line); }
@@ -184,11 +206,14 @@ textarea {
 .note .actions { gap: .25rem; margin-left: auto; }
 .note .actions button:not(.icon) { width: 6.125rem; min-height: 2.25rem; padding: .375rem .5rem; }
 .note .actions button:last-child.icon:hover { color: var(--danger); }
-.note pre, #media pre {
+.note pre {
+  margin-top: .625rem; padding: .75rem var(--pad); border-radius: var(--radius); background: var(--soft);
+  max-height: max(8rem, 42dvh); overflow: auto;
+}
+#media pre {
   margin: .5rem 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
   font: inherit; max-height: max(8rem, 42dvh);
 }
-.note pre { line-height: 1.65; max-width: 78ch; }
 .job { margin-top: .75rem; padding: var(--pad); border: 1px solid var(--line); border-radius: var(--radius); }
 .job progress { width: 100%; margin-top: .75rem; accent-color: var(--accent); height: .625rem; }
 .details, .line, .job { overflow-wrap: anywhere; }
@@ -261,6 +286,8 @@ dialog::backdrop { background: rgb(10 17 16 / .5); }
   .note .actions { gap: .125rem; }
   .note .actions button:not(.icon) { font-size: .8125rem; }
   .end { gap: .5rem; }
+  .position { flex: 1 1 6rem; flex-direction: column; }
+  .note pre { font-size: .9375rem; }
   #shortcut { display: none; }
 }
 @media (max-width: 24rem) {
@@ -275,6 +302,7 @@ dialog::backdrop { background: rgb(10 17 16 / .5); }
   .details > i { padding: .25rem; }
 }
 @media (max-width: 19.5rem) {
+  .wrap-lines { margin-left: 0; }
   nav { flex-wrap: wrap; gap: .5rem; justify-content: space-between; }
   nav button { font-size: .8125rem; }
   .bar .actions { width: 100%; }

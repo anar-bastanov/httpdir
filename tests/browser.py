@@ -4,6 +4,7 @@ import io
 import tempfile
 import threading
 import zipfile
+from itertools import pairwise
 from pathlib import Path
 
 from cheroot.wsgi import Server
@@ -13,6 +14,46 @@ from httpdir.app import create_app
 from httpdir.config import Config
 
 from .layout import check_layout
+
+
+def check_editor(page, device):
+    page.click('[data-view="text"]')
+    page.fill("#message", "one\n\nthree\n\nfive")
+    expect(page.locator("#cursor")).to_have_text("Ln 5, Col 5")
+    rows = page.locator("#numbers span")
+    expect(rows).to_have_count(5)
+    tops = rows.evaluate_all(
+        "items => items.map(row => row.getBoundingClientRect().top)"
+    )
+    assert all(y > x for x, y in pairwise(tops)), tops
+
+    text = "\n".join(f"{device} {i}\t" + "command " * 32 for i in range(80))
+    page.fill("#message", text)
+    page.press("#message", "Control+Enter")
+    note = page.locator(".note pre").first
+    expect(note).to_have_text(text)
+    assert note.text_content() == text
+    page.fill("#message", text)
+    fields = [page.locator("#message"), note]
+    for field in fields:
+        field.evaluate("n => n.scrollTop = 2400")
+    page.uncheck("#wrap-lines")
+    for field in fields:
+        width, viewport, top = field.evaluate(
+            "n => [n.scrollWidth, n.clientWidth, n.scrollTop]"
+        )
+        assert width > viewport and 0 < top < 2400, (device, width, viewport, top)
+    page.check("#wrap-lines")
+    for field in fields:
+        assert field.evaluate(
+            "n => n.scrollWidth <= n.clientWidth && Math.abs(n.scrollTop-2400) <= 24"
+        )
+    assert page.input_value("#message") == text
+    page.uncheck("#wrap-lines")
+    page.reload()
+    page.click('[data-view="text"]')
+    expect(page.locator("#wrap-lines")).not_to_be_checked()
+    page.check("#wrap-lines")
 
 
 def exercise(root):
@@ -167,6 +208,8 @@ def exercise(root):
             }
             pc.click('[data-view="files"]')
             check_layout(pc, root)
+            check_editor(pc, "desktop")
+            check_editor(phone, "phone")
             assert not errors, errors
             b.close()
             print("Browser checks passed")

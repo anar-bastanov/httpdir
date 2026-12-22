@@ -534,10 +534,121 @@ function renderHistory(){
     h.append(line);
   }
 }
+const message=$("#message"), wrapLines=$("#wrap-lines");
+const anchors=new WeakMap();
+function setWrap(){
+  $("#text").classList.toggle("nowrap",!wrapLines.checked);
+  message.wrap=wrapLines.checked?"soft":"off";
+}
+try { wrapLines.checked=localStorage.wrapLines!=="off"; } catch {}
+setWrap();
+
+// A textarea has no DOM text nodes. Measure a plain-text copy in the same
+// font and width so soft line breaks match the editor, including tabs.
+function measure(field,read){
+  const text=field===message?field.value:field.textContent;
+  const mirror=field===message?draftMeasure:el("pre","measure");
+  if(mirror.textContent!==text+"\u200b") mirror.textContent=text+"\u200b";
+  const style=getComputedStyle(field);
+  mirror.style.fontSize=style.fontSize;
+  mirror.style.width=(field.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight))+"px";
+  if(!mirror.isConnected) $("#composer").append(mirror);
+  const range=document.createRange();
+  range.setStart(mirror.firstChild,0);
+  range.setEnd(mirror.firstChild,1);
+  const origin=range.getBoundingClientRect();
+  function point(offset){
+    range.setStart(mirror.firstChild,offset);
+    range.setEnd(mirror.firstChild,offset+1);
+    const r=range.getBoundingClientRect();
+    return {top:r.top-origin.top,left:r.left-origin.left};
+  }
+  // Find the first visible character without rendering a node for every row.
+  function first(){
+    let lo=0, hi=text.length;
+    if(!field.scrollTop) return 0;
+    const y=field.scrollTop-parseFloat(style.lineHeight)+1;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1, pos=point(mid);
+      if(pos.top<y) lo=mid+1;
+      else hi=mid;
+    }
+    return lo;
+  }
+  try { return read(point,first); }
+  finally { if(field!==message) mirror.remove(); }
+}
+function remember(field){
+  const last=anchors.get(field);
+  if(last && last.top===field.scrollTop && last.left===field.scrollLeft) return last.offset;
+  if(!field.scrollTop && !field.scrollLeft) return 0;
+  return measure(field,(point,first)=>{
+    let offset=first();
+    if(!field.scrollLeft) return offset;
+    const text=field===message?field.value:field.textContent;
+    const end=text.indexOf("\n",offset);
+    let hi=end<0?text.length:end;
+    while(offset<hi){
+      const mid=(offset+hi)>>>1;
+      if(point(mid).left<field.scrollLeft) offset=mid+1;
+      else hi=mid;
+    }
+    return offset;
+  });
+}
+wrapLines.onchange=()=>{
+  const fields=[message,...$$(".note pre")], offsets=fields.map(remember);
+  setWrap();
+  fields.forEach((field,i)=>{
+    const offset=offsets[i];
+    const pos=offset?measure(field,point=>point(offset)):{top:0,left:0};
+    field.scrollTop=pos.top;
+    field.scrollLeft=wrapLines.checked?0:pos.left;
+    anchors.set(field,{offset,top:field.scrollTop,left:field.scrollLeft});
+  });
+  try { localStorage.wrapLines=wrapLines.checked?"on":"off"; } catch {}
+  scheduleNumbers();
+};
+
+const draftMeasure=el("pre","measure");
+let numberFrame;
+function scheduleNumbers(){
+  if(!numberFrame) numberFrame=requestAnimationFrame(updateNumbers);
+}
+function updateNumbers(){
+  numberFrame=0;
+  if(!message.clientWidth) return;
+  const value=message.value, numbers=$("#numbers");
+  const caret=message.selectionDirection==="backward"?message.selectionStart:message.selectionEnd;
+  const prefix=value.slice(0,caret), line=prefix.split("\n").length;
+  $("#cursor").textContent="Ln "+line+", Col "+(caret-prefix.lastIndexOf("\n"));
+  numbers.style.width=Math.max(4,String(value.split("\n").length).length+2)+"ch";
+  const rows=measure(message,(point,first)=>{
+    const start=value.slice(0,first()).lastIndexOf("\n")+1;
+    let offset=start, n=value.slice(0,start).split("\n").length;
+    const visible=[];
+    while(offset<=value.length){
+      const y=point(offset).top-message.scrollTop;
+      if(y>=message.clientHeight) break;
+      const row=el("span",n===line?"current":"",n++);
+      row.style.top=y+"px";
+      visible.push(row);
+      offset=value.indexOf("\n",offset)+1;
+      if(!offset) break;
+    }
+    return visible;
+  });
+  numbers.replaceChildren(...rows);
+}
+new ResizeObserver(scheduleNumbers).observe(message);
+message.addEventListener("scroll",scheduleNumbers);
+document.addEventListener("selectionchange",()=>{if(document.activeElement===message) scheduleNumbers();});
 let sending=false;
 function updateComposer(){
-  const value=$("#message").value;
-  $("#characters").textContent=value.length ? value.length.toLocaleString()+" / "+$("#message").maxLength.toLocaleString() : "";
+  const value=message.value;
+  anchors.delete(message);
+  scheduleNumbers();
+  $("#characters").textContent=value.length ? value.length.toLocaleString()+" / "+message.maxLength.toLocaleString() : "";
   $("#send").disabled=sending||!value.trim();
 }
 $("#message").oninput=updateComposer;

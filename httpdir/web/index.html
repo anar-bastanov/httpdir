@@ -78,12 +78,19 @@
   </section>
   <section id="text" hidden>
     <div class="page-head">
-      <div><h1>Shared text</h1><p>Everyone in this session can read and copy messages.</p></div>
+      <div class="text-heading">
+        <h1>Shared text</h1>
+        <label class="wrap-lines"><input type="checkbox" id="wrap-lines" checked>Wrap lines</label>
+        <p>Everyone in this session can read and copy messages.</p>
+      </div>
     </div>
     <form id="composer">
-      <textarea id="message" rows="4" maxlength="65536" placeholder="Type or paste text here…" aria-label="Message" required></textarea>
+      <div class="editor">
+        <div id="numbers" aria-hidden="true"></div>
+        <textarea id="message" rows="5" maxlength="65536" placeholder="Type or paste text here…" aria-label="Message" spellcheck="false" autocorrect="off" autocapitalize="off" required></textarea>
+      </div>
       <div class="end">
-        <span id="characters"></span>
+        <div class="position"><span id="cursor"></span><span id="characters"></span></div>
         <span id="shortcut">Ctrl + Enter</span>
         <button id="send" class="primary" disabled>Send<i data-icon="send"></i></button>
       </div>
