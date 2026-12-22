@@ -1,7 +1,11 @@
+import socket
+import ssl
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
+from urllib.error import URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 import pytest
@@ -184,6 +188,56 @@ def test_interrupted_download_releases_once(shared_dir):
     with b.request("file?path=big") as retry:
         assert retry.data == b"a" * 102400
     assert a.session.stop_at and not a.session.streaming
+
+
+def test_https_with_idle_connection_and_rejected_certificate(shared_dir):
+    command = [
+        sys.executable,
+        "-u",
+        "-m",
+        "httpdir",
+        str(shared_dir),
+        "--https",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--no-qr",
+        "--timeout",
+        "12",
+    ]
+    with subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8"
+    ) as server:
+        try:
+            url = next(line.split()[-1] for line in server.stdout if "  Share " in line)
+            address = urlsplit(url)
+            with pytest.raises(URLError) as rejected:
+                urlopen(url, context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), timeout=3)
+            assert isinstance(rejected.value.reason, ssl.SSLCertVerificationError)
+
+            # Leave an extra TCP connection idle, as a browser preconnect can do.
+            with socket.create_connection((address.hostname, address.port), timeout=3):
+                cert = ssl.get_server_certificate(
+                    (address.hostname, address.port), timeout=3
+                )
+                trusted = ssl.create_default_context(cadata=cert)
+
+                def fetch(path):
+                    with urlopen(url + path, context=trusted, timeout=3) as response:
+                        return response.read()
+
+                with ThreadPoolExecutor(3) as pool:
+                    html, js, css = pool.map(fetch, ["", "app.js", "app.css"])
+                assert (
+                    b"httpdir" in html
+                    and b"connect();" in js
+                    and b"color-scheme" in css
+                )
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                server.wait(timeout=5)
 
 
 def test_second_server_same_directory(shared_dir):

@@ -1,4 +1,5 @@
 import ipaddress
+import logging
 import socket
 import sys
 import tempfile
@@ -10,6 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import segno
+from cheroot.errors import FatalSSLAlert
+from cheroot.server import HTTPConnection
 from cheroot.ssl.builtin import BuiltinSSLAdapter
 from cheroot.wsgi import Server
 
@@ -37,9 +40,38 @@ def addresses(bind):
     ) or ["127.0.0.1"]
 
 
+class TLSAdapter(BuiltinSSLAdapter):
+    def wrap(self, sock):
+        # Cheroot calls wrap on the one thread accepting every connection.
+        try:
+            return self.context.wrap_socket(
+                sock, server_side=True, do_handshake_on_connect=False
+            ), None
+        except OSError as error:
+            raise FatalSSLAlert(*error.args) from error
+
+
+class TLSConnection(HTTPConnection):
+    def communicate(self):
+        # This runs in a worker. A browser can open extra sockets and leave
+        # them idle while it waits for the user to accept a certificate.
+        if self.ssl_env is None:
+            try:
+                self.socket.settimeout(8)
+                self.socket.do_handshake()
+                self.socket.settimeout(self.server.timeout)
+                self.ssl_env = self.server.ssl_adapter.get_environ(self.socket)
+            except OSError as error:
+                logging.getLogger("httpdir").debug(
+                    "%s TLS handshake ended: %s", self.remote_addr, error
+                )
+                return False
+        return super().communicate()
+
+
 def tls_adapter(cfg, ips):
     if cfg.cert:
-        return BuiltinSSLAdapter(str(cfg.cert), str(cfg.key))
+        return TLSAdapter(str(cfg.cert), str(cfg.key))
     try:
         from cryptography import x509
     except ImportError as e:
@@ -82,7 +114,7 @@ def tls_adapter(cfg, ips):
                 serialization.NoEncryption(),
             )
         )
-        return BuiltinSSLAdapter(str(pub), str(private))
+        return TLSAdapter(str(pub), str(private))
 
 
 @contextmanager
@@ -123,6 +155,7 @@ def run(cfg):
     server.max_request_header_size = 32768
     server.max_request_body_size = CHUNK
     if cfg.https:
+        server.ConnectionClass = TLSConnection
         server.ssl_adapter = tls_adapter(cfg, [*ips, local])
     try:
         server.prepare()
