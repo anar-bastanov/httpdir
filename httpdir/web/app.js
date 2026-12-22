@@ -102,6 +102,7 @@ async function refresh(background=false){
     $("#count").textContent=s.host?s.online+(s.online===1?" device":" devices"):s.online+" online";
     $("#online").disabled=!s.host;
     if(!before){
+      $(".brand").title="httpdir "+s.version;
       $("nav").hidden=false;
       $('[data-view="files"]').hidden=!(s.uploads||s.downloads);
       $('[data-view="text"]').hidden=!s.text;

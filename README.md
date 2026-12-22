@@ -51,7 +51,8 @@ httpdir --upload-only -d ./photos --max-size 500M
 # Exchange text and stop after 15 minutes of inactivity
 httpdir --text-only --open --timeout 15m
 
-# List all options
+# Check the version and list all options
+httpdir --version
 httpdir --help
 ```
 

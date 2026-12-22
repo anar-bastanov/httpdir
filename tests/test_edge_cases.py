@@ -12,6 +12,7 @@ from urllib.request import urlopen
 import ifaddr
 import pytest
 
+from httpdir import __version__
 from httpdir.app import create_app
 from httpdir.cli import addresses, message_lock, print_links
 from httpdir.config import Config, parse
@@ -64,6 +65,39 @@ def test_invalid_paths(shared_dir):
             parse(args)
 
 
+@pytest.mark.parametrize("flag", ["--version", "-V", "-v"])
+def test_cli_version(flag, shared_dir, monkeypatch, capsys):
+    monkeypatch.chdir(shared_dir)
+    with pytest.raises(SystemExit) as exit_code:
+        parse([flag])
+
+    assert exit_code.value.code == 0
+    assert capsys.readouterr().out.strip() == f"httpdir {__version__}"
+    assert not list(shared_dir.iterdir())
+
+
+def test_share_file_named_version(shared_dir, monkeypatch):
+    monkeypatch.chdir(shared_dir)
+    (shared_dir / "version").write_bytes(b"release notes")
+    user = Browser(create_app(parse(["version"])))
+
+    assert user.request("file?path=version").data == b"release notes"
+
+
+def test_share_directory_named_version(shared_dir, monkeypatch):
+    monkeypatch.chdir(shared_dir)
+    folder = shared_dir / "version"
+    folder.mkdir()
+    assert parse(["version"]).source == folder
+
+
+def test_missing_version_path(shared_dir, monkeypatch):
+    monkeypatch.chdir(shared_dir)
+    with pytest.raises(SystemExit) as error:
+        parse(["version"])
+    assert error.value.code == 2
+
+
 def test_versions():
     import tomllib
     from pathlib import Path
@@ -71,6 +105,7 @@ def test_versions():
     version = tomllib.loads(
         (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf8")
     )["project"]["version"]
+    assert __version__ == version
     assert version_for("v" + version) == ("httpdir", version)
     for tag in (
         version,

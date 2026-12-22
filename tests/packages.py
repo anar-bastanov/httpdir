@@ -5,6 +5,7 @@ import json
 import ssl
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
@@ -14,6 +15,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def smoke(command, tls=False):
     print("Testing", command, flush=True)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
+    version = subprocess.check_output(
+        [*command, "--version"], text=True, cwd=ROOT / "dist", timeout=10
+    ).strip()
+    assert version == f"httpdir {project['version']}"
+
     with TemporaryDirectory() as folder:
         Path(folder, "sample.txt").write_bytes(b"sample")
         server = subprocess.Popen(
@@ -73,7 +80,8 @@ def smoke(command, tls=False):
                     )
                 )
             ) == {"ok": True}
-            assert json.loads(read(root + "status"))["host"]
+            status = json.loads(read(root + "status"))
+            assert status["host"] and status["version"] == project["version"]
             assert read(root + "file?path=sample.txt") == b"sample"
             assert server.wait(timeout=9) == 0
         finally:

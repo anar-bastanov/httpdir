@@ -3,6 +3,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import __version__
+
 MIB = 1024**2
 CHUNK = 4 * MIB
 
@@ -63,6 +65,9 @@ def parse(argv=None):
         prog="httpdir",
         description="Share with browsers on your LAN.",
         allow_abbrev=False,
+    )
+    p.add_argument(
+        "-V", "-v", "--version", action="version", version=f"%(prog)s {__version__}"
     )
     p.add_argument(
         "path",

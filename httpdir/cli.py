@@ -16,6 +16,7 @@ from cheroot.server import HTTPConnection
 from cheroot.ssl.builtin import BuiltinSSLAdapter
 from cheroot.wsgi import Server
 
+from . import __version__
 from .app import create_app
 from .config import CHUNK, parse
 
@@ -231,7 +232,7 @@ def run(cfg):
         session.urls = urls
         session.networks = networks
         admin = f"{scheme}://{local}:{port}/host/{session.admin}"
-        print("\n  httpdir  /  Press Ctrl+C to stop\n")
+        print(f"\n  httpdir {__version__}  /  Press Ctrl+C to stop\n")
         if cfg.downloads:
             print("  Sharing   ", cfg.source)
         if cfg.uploads:

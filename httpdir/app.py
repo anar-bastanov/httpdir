@@ -10,6 +10,7 @@ import segno
 from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file
 from werkzeug.exceptions import HTTPException
 
+from . import __version__
 from .config import CHUNK, MIB
 from .session import Device, Session, now, token
 
@@ -262,6 +263,7 @@ def create_app(cfg):
                 d for d in state.devices.values() if time.monotonic() - d.seen < 20
             ]
             return jsonify(
+                version=__version__,
                 uploads=cfg.uploads,
                 downloads=cfg.downloads,
                 text=notes_enabled,
