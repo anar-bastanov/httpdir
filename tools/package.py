@@ -20,6 +20,7 @@ PURE = (
     "blinker",
     "itsdangerous",
     "cheroot",
+    "ifaddr",
     "more-itertools",
     "jaraco.functools",
     "segno",

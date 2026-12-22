@@ -109,7 +109,10 @@ async function refresh(background=false){
       $("#invite").hidden=!s.links.length;
       $("#online").title=s.host?"Manage session devices":"Active browsers";
       $("#network").hidden=s.links.length<2;
-      s.links.forEach((url,i)=>$("#network").add(new Option(new URL(url).host,i)));
+      s.links.forEach((url,i)=>{
+        const ip=new URL(url).hostname, name=s.networks[ip];
+        $("#network").add(new Option(name?ip+" · "+name:ip,i));
+      });
       if(s.once){
         $("#fileInput").multiple=false;
         $("#directory").hidden=true;
@@ -614,14 +617,21 @@ function renderNotes(){
 $("#online").onclick=()=>{renderDevices();$("#devices").showModal();};
 function showLink(){
   const index=$("#network").selectedIndex;
-  $("#qr").src="qr?index="+index;
+  // Replace the old image immediately so it never labels a different link.
+  const image=new Image();
+  image.id="qr";
+  image.alt="QR code for "+new URL(state.links[index]).hostname;
+  image.src="qr?index="+index;
+  $("#qr").replaceWith(image);
   $("#link").textContent=state.links[index];
   $("#copy-link").lastChild.textContent="Copy link";
 }
 $("#invite").onclick=()=>{showLink();$("#share").showModal();};
 $("#network").onchange=showLink;
 $("#copy-link").onclick=async()=>{
-  const copied=await copy($("#link").textContent,$("#link"));
+  const link=$("#link").textContent;
+  const copied=await copy(link,$("#link"));
+  if($("#link").textContent!==link) return;
   $("#copy-link").lastChild.textContent=copied?"Copied":"Link selected";
 };
 async function manage(data){

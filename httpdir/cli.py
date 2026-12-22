@@ -29,24 +29,74 @@ class HTTPServer(Server):
         )
 
 
-def addresses(bind):
+def addresses(bind, qr=None):
     if bind != "0.0.0.0":
-        return [bind]
-    candidates = []
+        networks = {bind: ""}
+    else:
+        networks = interfaces()
+    if qr is not None and qr != "all":
+        if qr not in networks:
+            raise ValueError("Choose --qr all or one of " + ", ".join(networks))
+        networks = {qr: networks[qr], **networks}
+    return networks
+
+
+def interfaces():
+    networks = {}
     try:
         # Route lookup only. No datagrams are sent.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("192.0.2.1", 80))
-            candidates.append(probe.getsockname()[0])
+            networks[probe.getsockname()[0]] = ""
     except OSError:
         pass
     try:
-        candidates.extend(socket.gethostbyname_ex(socket.gethostname())[2])
-    except OSError:
-        pass
-    return list(
-        dict.fromkeys(ip for ip in candidates if not ip.startswith("127."))
-    ) or ["127.0.0.1"]
+        import ifaddr
+
+        for adapter in ifaddr.get_adapters():
+            # WSL assigns a non-127 address to its loopback interface for DNS.
+            if adapter.name.partition(":")[0] in {"lo", "lo0"}:
+                continue
+            for address in adapter.ips:
+                if address.is_IPv4:
+                    name = address.nice_name or adapter.nice_name or ""
+                    networks[address.ip] = "".join(c for c in name if c.isprintable())
+    except (ImportError, OSError, ValueError, AssertionError) as error:
+        log.debug("Cannot list network adapters: %s", error)
+        try:
+            for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+                networks.setdefault(ip, "")
+        except OSError:
+            pass
+    usable = {
+        ip: name
+        for ip, name in networks.items()
+        if not ip.startswith("127.") and ip != "0.0.0.0"
+    }
+    # Link-local addresses often belong to disconnected adapters.
+    ordered = sorted(usable, key=lambda ip: ip.startswith("169.254."))
+    return {ip: usable[ip] for ip in ordered} or {"127.0.0.1": "Loopback"}
+
+
+def print_links(cfg, networks, urls):
+    for name, url in zip(networks.values(), urls):
+        print("  Share     ", f"{name}  {url}" if name else url)
+    if len(urls) > 1:
+        print(
+            "\n  Switch networks in Connect on the host page, or start with --qr IP or --qr all."
+        )
+    if cfg.no_qr:
+        return
+    for ip, url in zip(networks, urls):
+        name = networks[ip]
+        print(f"\n  QR code for {ip}" + (f" ({name})" if name else ""))
+        qr = segno.make_qr(url, error="m")
+        try:
+            qr.terminal(compact=True)
+        except UnicodeEncodeError:
+            qr.terminal()
+        if cfg.qr != "all":
+            break
 
 
 class TLSAdapter(BuiltinSSLAdapter):
@@ -152,7 +202,7 @@ def message_lock(path):
 
 def run(cfg):
     cfg.bind = socket.gethostbyname(cfg.bind)
-    ips = addresses(cfg.bind)
+    networks = addresses(cfg.bind, cfg.qr)
     local = "127.0.0.1" if cfg.bind == "0.0.0.0" else cfg.bind
     app = create_app(cfg)
     session = app.extensions["httpdir"]
@@ -163,7 +213,7 @@ def run(cfg):
     server.max_request_body_size = CHUNK
     if cfg.https:
         server.ConnectionClass = TLSConnection
-        server.ssl_adapter = tls_adapter(cfg, [*ips, local])
+        server.ssl_adapter = tls_adapter(cfg, [*networks, local])
     try:
         server.prepare()
     except OSError as error:
@@ -177,8 +227,9 @@ def run(cfg):
     try:
         port = server.bind_addr[1]
         scheme = "https" if cfg.https else "http"
-        urls = [f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in ips]
+        urls = [f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in networks]
         session.urls = urls
+        session.networks = networks
         admin = f"{scheme}://{local}:{port}/host/{session.admin}"
         print("\n  httpdir  /  Press Ctrl+C to stop\n")
         if cfg.downloads:
@@ -190,15 +241,7 @@ def run(cfg):
         if cfg.collision == "overwrite" and cfg.uploads:
             print("  Warning: uploads can replace existing files in the destination.")
         print("\n  Host only ", admin)
-        for url in urls:
-            print("  Share     ", url)
-        if not cfg.no_qr:
-            print()
-            qr = segno.make_qr(urls[0], error="m")
-            try:
-                qr.terminal(compact=True)
-            except UnicodeEncodeError:
-                qr.terminal()
+        print_links(cfg, networks, urls)
         print("  Ready. Keep the host link private.", flush=True)
         if cfg.open:
             webbrowser.open(admin)

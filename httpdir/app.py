@@ -217,9 +217,14 @@ def create_app(cfg):
 
     @app.get(prefix + "qr")
     def qr():
-        index = request.args.get("index", 0, type=int)
-        if not g.device.host or not 0 <= index < len(state.urls):
+        if not g.device.host:
             abort(403)
+        try:
+            index = int(request.args.get("index", "0"))
+        except ValueError:
+            abort(400)
+        if not 0 <= index < len(state.urls):
+            abort(400)
         buffer = io.BytesIO()
         segno.make_qr(state.urls[index], error="m").save(buffer, kind="png", scale=8)
         return Response(buffer.getvalue(), mimetype="image/png")
@@ -266,6 +271,7 @@ def create_app(cfg):
                 once=cfg.once,
                 host=user.host,
                 links=state.urls if user.host else [],
+                networks=state.networks if user.host else {},
                 incoming=[
                     {"name": u.name, "size": u.size, "offset": u.offset}
                     for u in state.uploads.values()

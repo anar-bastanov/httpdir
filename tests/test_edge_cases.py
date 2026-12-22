@@ -9,10 +9,11 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
+import ifaddr
 import pytest
 
 from httpdir.app import create_app
-from httpdir.cli import message_lock
+from httpdir.cli import addresses, message_lock, print_links
 from httpdir.config import Config, parse
 from tools.check_release import version_for
 
@@ -36,6 +37,7 @@ from .test_server import Browser
         ["--pin", "123"],
         ["--log-level", "loud"],
         ["--quiet", "--log-level", "debug"],
+        ["--no-qr", "--qr", "all"],
         ["--cert", "cert.pem"],
         ["--collision", "destroy"],
         ["--upload-only", "--read-only"],
@@ -191,6 +193,58 @@ def test_interrupted_download_releases_once(shared_dir):
     with b.request("file?path=big") as retry:
         assert retry.data == b"a" * 102400
     assert a.session.stop_at and not a.session.streaming
+
+
+def test_network_choices(monkeypatch, capsys):
+    from unittest.mock import MagicMock
+
+    probe = MagicMock()
+    probe.__enter__.return_value.getsockname.return_value = ("10.1.2.3", 0)
+    monkeypatch.setattr(socket, "socket", lambda *args: probe)
+    adapters = [
+        ifaddr.Adapter("lo", "lo", [ifaddr.IP("10.255.255.254", 32, "lo")]),
+        ifaddr.Adapter(
+            "eth0",
+            "Ethernet",
+            [
+                ifaddr.IP("169.254.1.2", 16, "eth0"),
+                ifaddr.IP("192.168.1.2", 24, "eth0"),
+                ifaddr.IP(("::1", 0, 0), 128, "eth0"),
+            ],
+        ),
+        ifaddr.Adapter("wlan0", "Wireless", [ifaddr.IP("10.1.2.3", 24, "Wi-Fi\n")]),
+    ]
+    monkeypatch.setattr(ifaddr, "get_adapters", lambda: adapters)
+    networks = addresses("0.0.0.0")
+    assert list(networks) == ["10.1.2.3", "192.168.1.2", "169.254.1.2"]
+    assert networks["10.1.2.3"] == "Wi-Fi"
+    assert list(addresses("127.0.0.1")) == ["127.0.0.1"]
+    with pytest.raises(ValueError, match="--qr"):
+        addresses("127.0.0.1", "10.1.2.3")
+    qr = MagicMock()
+    monkeypatch.setattr("httpdir.cli.segno.make_qr", qr)
+    for choice, count in [("192.168.1.2", 1), ("all", 3)]:
+        cfg = parse(["--qr", choice])
+        networks = addresses(cfg.bind, cfg.qr)
+        urls = [f"http://{ip}:8000/example" for ip in networks]
+        print_links(cfg, networks, urls)
+        if count == 1:
+            assert urls[0] == "http://192.168.1.2:8000/example"
+        assert [call.args[0] for call in qr.call_args_list] == urls[:count]
+        assert capsys.readouterr().out.count("QR code for ") == count
+        qr.reset_mock()
+
+
+def test_qr_host_only(shared_dir):
+    app = create_app(Config(shared_dir, shared_dir))
+    guest, host = Browser(app), Browser(app, True)
+    host.session.networks = {"10.0.0.1": "Wi-Fi", "10.0.0.2": "Ethernet"}
+    host.session.urls = ["http://" + ip for ip in host.session.networks]
+    assert not guest.request("status").json["networks"]
+    assert guest.request("qr").status_code == 403
+    assert host.request("qr").data != host.request("qr?index=1").data
+    for index in ("-1", "2", "bad"):
+        assert host.request("qr?index=" + index).status_code == 400
 
 
 def test_activity_logs(shared_dir, caplog):

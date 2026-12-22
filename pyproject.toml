@@ -15,6 +15,7 @@ requires-python = ">=3.11"
 dependencies = [
     "flask>=3.1,<4",
     "cheroot>=11,<12",
+    "ifaddr>=0.2,<1",
     "segno>=1.6,<2",
     "cryptography>=45",
 ]

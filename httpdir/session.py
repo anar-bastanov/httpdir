@@ -74,6 +74,7 @@ class Session:
         self.share = token()
         self.admin = token()
         self.urls = []
+        self.networks = {}
         self.storage = Storage(cfg)
         self.lock = threading.RLock()
         self.devices = {}

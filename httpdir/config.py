@@ -19,6 +19,7 @@ class Config:
     text_only: bool = False
     hidden: bool = False
     no_qr: bool = False
+    qr: str | None = None
     once: bool = False
     timeout: int = 0
     collision: str = "rename"
@@ -102,7 +103,13 @@ def parse(argv=None):
         "--text-only", action="store_true", help="disable file transfers"
     )
     p.add_argument("--pin", help="require a 4 to 12 digit PIN")
-    p.add_argument("--no-qr", action="store_true", help="omit terminal QR code")
+    qr = p.add_mutually_exclusive_group()
+    qr.add_argument("--no-qr", action="store_true", help="omit terminal QR code")
+    qr.add_argument(
+        "--qr",
+        metavar="IP|all",
+        help="show the QR code for one local IPv4 address or all of them",
+    )
     p.add_argument(
         "--hidden", action="store_true", help="include hidden files and directories"
     )

@@ -34,6 +34,8 @@ def exercise(root):
     worker.start()
     base = f"http://127.0.0.1:{server.bind_addr[1]}"
     session.urls = [base + "/s/" + session.share + "/"]
+    session.urls.append(session.urls[0].replace("127.0.0.1", "192.0.2.10"))
+    session.networks = {"127.0.0.1": "Loopback", "192.0.2.10": "Wireless adapter"}
     try:
         with sync_playwright() as p:
             edge = Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
@@ -67,6 +69,13 @@ def exercise(root):
             pc.click("#invite")
             pc.locator("#qr").evaluate("img => img.decode()")
             expect(pc.locator("#link")).to_have_text(session.urls[0])
+            expect(pc.locator("#network option").last).to_contain_text(
+                "Wireless adapter"
+            )
+            pc.select_option("#network", "1")
+            pc.locator("#qr").evaluate("img => img.decode()")
+            expect(pc.locator("#qr")).to_have_attribute("src", "qr?index=1")
+            expect(pc.locator("#link")).to_have_text(session.urls[1])
             pc.click("#share [data-close]")
             phone.fill("#search", "notes")
             expect(phone.locator(".entry")).to_have_count(1)
