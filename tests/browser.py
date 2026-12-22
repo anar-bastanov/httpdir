@@ -1,5 +1,3 @@
-"""Local integration smoke test using installed Edge or Playwright Chromium."""
-
 import io
 import tempfile
 import threading
@@ -19,6 +17,7 @@ from .layout import check_layout
 def check_editor(page, device):
     page.click('[data-view="text"]')
     page.fill("#message", "one\n\nthree\n\nfive")
+
     expect(page.locator("#cursor")).to_have_text("Ln 5, Col 5")
     rows = page.locator("#numbers span")
     expect(rows).to_have_count(5)
@@ -37,22 +36,32 @@ def check_editor(page, device):
     fields = [page.locator("#message"), note]
     for field in fields:
         field.evaluate("n => n.scrollTop = 2400")
+
     page.uncheck("#wrap-lines")
     for field in fields:
         width, viewport, top = field.evaluate(
             "n => [n.scrollWidth, n.clientWidth, n.scrollTop]"
         )
-        assert width > viewport and 0 < top < 2400, (device, width, viewport, top)
+        assert width > viewport and 0 < top < 2400, (
+            device,
+            width,
+            viewport,
+            top,
+        )
+
     page.check("#wrap-lines")
     for field in fields:
         assert field.evaluate(
-            "n => n.scrollWidth <= n.clientWidth && Math.abs(n.scrollTop-2400) <= 24"
+            "n => n.scrollWidth <= n.clientWidth "
+            "&& Math.abs(n.scrollTop - 2400) <= 24"
         )
     assert page.input_value("#message") == text
+
     page.uncheck("#wrap-lines")
     page.reload()
     page.click('[data-view="text"]')
     expect(page.locator("#wrap-lines")).not_to_be_checked()
+
     page.check("#wrap-lines")
 
 
@@ -85,6 +94,132 @@ def check_upload_restart(page, root, session):
     assert (root / "restart.txt").read_bytes() == payload
 
 
+def check_network_picker(pc, session):
+    pc.click("#invite")
+    pc.locator("#qr").evaluate("img => img.decode()")
+    expect(pc.locator("#link")).to_have_text(session.urls[0])
+    expect(pc.locator("#network option").last).to_contain_text(
+        "Wireless adapter"
+    )
+    pc.select_option("#network", "1")
+    pc.locator("#qr").evaluate("img => img.decode()")
+    expect(pc.locator("#qr")).to_have_attribute("src", "qr?index=1")
+    expect(pc.locator("#link")).to_have_text(session.urls[1])
+    pc.click("#share [data-close]")
+
+
+def check_downloads(phone):
+    phone.fill("#search", "notes")
+    expect(phone.locator(".entry")).to_have_count(1)
+    phone.fill("#search", "")
+    phone.check('#rows input[aria-label="Select Photos"]')
+    phone.check('#rows input[aria-label="Select Travel notes.txt"]')
+
+    with phone.expect_download() as event:
+        phone.click("#zip")
+    with zipfile.ZipFile(
+        io.BytesIO(event.value.path().read_bytes())
+    ) as archive:
+        assert set(archive.namelist()) == {
+            "Photos/",
+            "Photos/other.txt",
+            "Travel notes.txt",
+        }
+
+    phone.click("#clear")
+    phone.locator(".entry").filter(has_text="Travel notes").click()
+    expect(phone.locator("#media pre")).to_have_text("Itinerary")
+    phone.click("#preview [data-close]")
+    phone.locator(".entry").filter(has_text="Photos").click()
+    expect(phone.locator("#rows .entry")).to_have_count(1)
+    phone.click("#crumbs button:first-child")
+
+
+def check_resume(phone, root, session):
+    phone.route(
+        f"**/uploads/*?offset={CHUNK}", lambda route: route.abort(), times=1
+    )
+    phone.set_input_files(
+        "#fileInput",
+        [
+            {
+                "name": "a.txt",
+                "mimeType": "text/plain",
+                "buffer": b"a" * 4500000,
+            },
+            {"name": "b.txt", "mimeType": "text/plain", "buffer": b"b"},
+        ],
+    )
+
+    phone.click("#queue")
+    expect(phone.locator('[aria-label="Resume"]')).to_be_visible()
+    assert any(u.offset == CHUNK for u in session.uploads.values())
+    phone.click('[aria-label="Resume"]')
+    expect(phone.locator(".job")).to_have_count(0, timeout=15000)
+
+    phone.click('[data-view="files"]')
+    expect(phone.locator("#rows .entry")).to_have_count(7, timeout=15000)
+    assert (root / "a.txt").read_bytes() == b"a" * 4500000
+    assert (root / "b.txt").read_bytes() == b"b"
+
+
+def check_text_exchange(pc, phone):
+    phone.click('[data-view="text"]')
+    phone.fill(
+        "#message", "https://docs.python.org/3/library/http.server.html"
+    )
+    phone.evaluate("""() => {
+        document.querySelector('#composer').requestSubmit();
+        document.querySelector('#composer').requestSubmit();
+    }""")
+
+    expect(pc.locator("#unread")).to_be_visible(timeout=9000)
+    pc.click('[data-view="text"]')
+    expect(pc.locator("#unread")).to_be_hidden()
+    expect(pc.locator(".note pre")).to_have_text(
+        "https://docs.python.org/3/library/http.server.html"
+    )
+
+    pc.fill("#message", "python -m http.server 8000")
+    pc.screenshot(path="build/text.png", full_page=True)
+    phone.screenshot(path="build/text-mobile.png", full_page=True)
+    pc.click(".note .actions button:first-child")
+    expect(pc.locator(".note .actions button:first-child")).to_have_text(
+        "Copied"
+    )
+
+
+def check_host_controls(pc):
+    pc.click("#online")
+    expect(pc.locator("#peers button")).to_have_text("Block IP")
+    pc.click("#devices [data-close]")
+
+    pc.click("#theme")
+    pc.click('[data-view="activity"]')
+    expect(pc.locator("#history .line")).to_have_count(4)
+    pc.screenshot(path="build/transfers.png", full_page=True)
+
+
+def check_two_tabs(phone, session, root, errors):
+    tab = phone.context.new_page()
+    tab.on("pageerror", errors.append)
+    tab.goto(session.urls[0])
+
+    phone.click('[data-view="files"]')
+    expect(tab.locator(".entry")).to_have_count(7)
+
+    for page, payload in [(phone, b"first"), (tab, b"second")]:
+        page.set_input_files(
+            "#fileInput",
+            {"name": "twice.txt", "mimeType": "text/plain", "buffer": payload},
+        )
+    expect(tab.locator(".entry")).to_have_count(9, timeout=12000)
+    assert {f.read_bytes() for f in root.glob("twice*.txt")} == {
+        b"first",
+        b"second",
+    }
+
+
 def exercise(root):
     (root / "Photos").mkdir()
     (root / "Photos" / "other.txt").write_text("hello")
@@ -96,19 +231,27 @@ def exercise(root):
     ]:
         with (root / filename).open("wb") as f:
             f.truncate(size)
+
     app = create_app(Config(root, root, pin="4321"))
     session = app.extensions["httpdir"]
     server = Server(("127.0.0.1", 0), app)
     server.prepare()
     worker = threading.Thread(target=server.serve, daemon=True)
     worker.start()
+
     base = f"http://127.0.0.1:{server.bind_addr[1]}"
     session.urls = [base + "/s/" + session.share + "/"]
     session.urls.append(session.urls[0].replace("127.0.0.1", "192.0.2.10"))
-    session.networks = {"127.0.0.1": "Loopback", "192.0.2.10": "Wireless adapter"}
+    session.networks = {
+        "127.0.0.1": "Loopback",
+        "192.0.2.10": "Wireless adapter",
+    }
+
     try:
         with sync_playwright() as p:
-            edge = Path("C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
+            edge = Path(
+                "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+            )
             b = p.chromium.launch(
                 executable_path=edge if edge.exists() else None, headless=True
             )
@@ -124,6 +267,7 @@ def exercise(root):
             for page in (phone, pc):
                 page.set_default_timeout(6000)
                 page.on("pageerror", errors.append)
+
             pc.goto(base + "/host/" + session.admin)
             phone.goto(base + "/s/" + session.share + "/")
             phone.fill("#pin", "4321")
@@ -134,107 +278,18 @@ def exercise(root):
                     "http://dir"
                 )
                 expect(page.locator("#rows .entry")).to_have_count(5)
-                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-                page.screenshot(path=f"build/{label}.png", full_page=True)
-            pc.click("#invite")
-            pc.locator("#qr").evaluate("img => img.decode()")
-            expect(pc.locator("#link")).to_have_text(session.urls[0])
-            expect(pc.locator("#network option").last).to_contain_text(
-                "Wireless adapter"
-            )
-            pc.select_option("#network", "1")
-            pc.locator("#qr").evaluate("img => img.decode()")
-            expect(pc.locator("#qr")).to_have_attribute("src", "qr?index=1")
-            expect(pc.locator("#link")).to_have_text(session.urls[1])
-            pc.click("#share [data-close]")
-            phone.fill("#search", "notes")
-            expect(phone.locator(".entry")).to_have_count(1)
-            phone.fill("#search", "")
-            phone.check('#rows input[aria-label="Select Photos"]')
-            phone.check('#rows input[aria-label="Select Travel notes.txt"]')
-            with phone.expect_download() as event:
-                phone.click("#zip")
-            with zipfile.ZipFile(
-                io.BytesIO(event.value.path().read_bytes())
-            ) as archive:
-                assert set(archive.namelist()) == {
-                    "Photos/",
-                    "Photos/other.txt",
-                    "Travel notes.txt",
-                }
-            phone.click("#clear")
-            phone.locator(".entry").filter(has_text="Travel notes").click()
-            expect(phone.locator("#media pre")).to_have_text("Itinerary")
-            phone.click("#preview [data-close]")
-            phone.locator(".entry").filter(has_text="Photos").click()
-            expect(phone.locator("#rows .entry")).to_have_count(1)
-            phone.click("#crumbs button:first-child")
-            # Interrupt the second chunk. Resume should reuse the acknowledged prefix.
-            phone.route(
-                "**/uploads/*?offset=4194304", lambda route: route.abort(), times=1
-            )
-            phone.set_input_files(
-                "#fileInput",
-                [
-                    {
-                        "name": "a.txt",
-                        "mimeType": "text/plain",
-                        "buffer": b"a" * 4500000,
-                    },
-                    {"name": "b.txt", "mimeType": "text/plain", "buffer": b"b"},
-                ],
-            )
-            phone.click("#queue")
-            expect(phone.locator('[aria-label="Resume"]')).to_be_visible()
-            assert any(u.offset == 4194304 for u in session.uploads.values())
-            phone.click('[aria-label="Resume"]')
-            expect(phone.locator(".job")).to_have_count(0, timeout=15000)
-            phone.click('[data-view="files"]')
-            expect(phone.locator("#rows .entry")).to_have_count(7, timeout=15000)
-            assert (root / "a.txt").read_bytes() == b"a" * 4500000
-            assert (root / "b.txt").read_bytes() == b"b"
-            phone.click('[data-view="text"]')
-            phone.fill("#message", "https://docs.python.org/3/library/http.server.html")
-            phone.evaluate("""() => {
-                document.querySelector('#composer').requestSubmit();
-                document.querySelector('#composer').requestSubmit();
-            }""")
-            expect(pc.locator("#unread")).to_be_visible(timeout=9000)
-            pc.click('[data-view="text"]')
-            expect(pc.locator("#unread")).to_be_hidden()
-            expect(pc.locator(".note pre")).to_have_text(
-                "https://docs.python.org/3/library/http.server.html"
-            )
-            pc.fill("#message", "python -m http.server 8000")
-            pc.screenshot(path="build/text.png", full_page=True)
-            phone.screenshot(path="build/text-mobile.png", full_page=True)
-            pc.click(".note .actions button:first-child")
-            expect(pc.locator(".note .actions button:first-child")).to_have_text(
-                "Copied"
-            )
-            pc.click("#online")
-            expect(pc.locator("#peers button")).to_have_text("Block IP")
-            pc.click("#devices [data-close]")
-            pc.click("#theme")
-            pc.click('[data-view="activity"]')
-            expect(pc.locator("#history .line")).to_have_count(4)
-            pc.screenshot(path="build/transfers.png", full_page=True)
-            # Two tabs sharing a cookie should retain their own upload handles.
-            tab = phone.context.new_page()
-            tab.on("pageerror", errors.append)
-            tab.goto(session.urls[0])
-            phone.click('[data-view="files"]')
-            expect(tab.locator(".entry")).to_have_count(7)
-            for page, payload in [(phone, b"first"), (tab, b"second")]:
-                page.set_input_files(
-                    "#fileInput",
-                    {"name": "twice.txt", "mimeType": "text/plain", "buffer": payload},
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth<=innerWidth"
                 )
-            expect(tab.locator(".entry")).to_have_count(9, timeout=12000)
-            assert {f.read_bytes() for f in root.glob("twice*.txt")} == {
-                b"first",
-                b"second",
-            }
+                page.screenshot(path=f"build/{label}.png", full_page=True)
+
+            check_network_picker(pc, session)
+            check_downloads(phone)
+            check_resume(phone, root, session)
+            check_text_exchange(pc, phone)
+            check_host_controls(pc)
+            check_two_tabs(phone, session, root, errors)
+
             pc.click('[data-view="files"]')
             check_layout(pc, root)
             check_editor(pc, "desktop")

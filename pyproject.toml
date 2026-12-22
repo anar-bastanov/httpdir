@@ -40,3 +40,6 @@ httpdir = ["web/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 cache_dir = "build/pytest-cache"
+
+[tool.ruff]
+line-length = 79

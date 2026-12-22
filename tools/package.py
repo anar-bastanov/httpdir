@@ -1,5 +1,3 @@
-"""Build one portable zipapp and the distributions for PyPI."""
-
 import shutil
 import subprocess
 import sys
@@ -11,7 +9,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
-PURE = (
+SOURCE_EXTENSIONS = {".py", ".html", ".css", ".js"}
+PURE_DEPENDENCIES = (
     "Flask",
     "Werkzeug",
     "MarkupSafe",
@@ -28,31 +27,41 @@ PURE = (
 )
 
 
+def add_dependencies(bundle):
+    """Include directory entries so zipimport finds namespace packages."""
+    directories = set()
+    for name in PURE_DEPENDENCIES:
+        dist = metadata.distribution(name)
+        for file in dist.files or []:
+            if ".." in file.parts or "tests" in file.parts:
+                continue
+            if file.suffix != ".py" and ".dist-info" not in file.as_posix():
+                continue
+
+            bundle.write(dist.locate_file(file), file.as_posix())
+            directories.update(
+                p.as_posix() + "/" for p in file.parents if p.parts
+            )
+
+    for entry in sorted(directories):
+        bundle.writestr(entry, b"")
+
+
 def portable():
-    # Native modules cannot be imported from inside a .pyz. MarkupSafe falls
-    # back to Python, and automatic TLS generation loads cryptography externally.
-    with ZipFile(DIST / "httpdir.pyz", "w", compression=ZIP_DEFLATED) as bundle:
+    with (ROOT / "pyproject.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["project"]["version"]
+
+    path = DIST / "httpdir.pyz"
+    with ZipFile(path, "w", compression=ZIP_DEFLATED) as bundle:
         bundle.write(ROOT / "main.py", "__main__.py")
         bundle.write(ROOT / "LICENSE", "LICENSE")
-        project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
-        bundle.writestr("VERSION", project["version"])
-        for path in (ROOT / "httpdir").rglob("*"):
-            if path.is_file() and path.suffix in {".py", ".html", ".css", ".js"}:
-                bundle.write(path, path.relative_to(ROOT))
-        # zipimport needs explicit directory entries for namespace packages.
-        namespace_dirs = set()
-        for name in PURE:
-            dist = metadata.distribution(name)
-            for file in dist.files or []:
-                if ".." in file.parts or "tests" in file.parts:
-                    continue
-                if file.suffix == ".py" or ".dist-info" in file.as_posix():
-                    bundle.write(dist.locate_file(file), file.as_posix())
-                    namespace_dirs.update(
-                        p.as_posix() + "/" for p in file.parents if p.parts
-                    )
-        for entry in sorted(namespace_dirs):
-            bundle.writestr(entry, b"")
+        bundle.writestr("VERSION", version)
+
+        for source in (ROOT / "httpdir").rglob("*"):
+            if source.suffix in SOURCE_EXTENSIONS and source.is_file():
+                bundle.write(source, source.relative_to(ROOT))
+
+        add_dependencies(bundle)
 
 
 def run(*args):
@@ -62,16 +71,18 @@ def run(*args):
 def main():
     DIST.mkdir(exist_ok=True)
     portable()
-    # Copy from the backend's staging area to inherit the output directory's
-    # permissions, including when the build temp directory is private.
+
     with tempfile.TemporaryDirectory() as staging:
         run("build", "--no-isolation", "--outdir", staging)
+
         for artifact in Path(staging).iterdir():
+            if not artifact.is_file():
+                continue
+
             output = DIST / artifact.name
-            if artifact.is_file():
-                tmp = output.with_suffix(output.suffix + ".tmp")
-                shutil.copyfile(artifact, tmp)
-                tmp.replace(output)
+            tmp = output.with_suffix(output.suffix + ".tmp")
+            shutil.copyfile(artifact, tmp)
+            tmp.replace(output)
 
 
 if __name__ == "__main__":

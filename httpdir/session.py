@@ -1,11 +1,10 @@
-"""Per-run state. Locks protect metadata, never socket I/O."""
-
 import json
 import os
 import tempfile
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from secrets import token_urlsafe
@@ -46,13 +45,15 @@ class Upload:
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     def matches(self, size):
+        """Allow an unacknowledged tail left by a failed final write."""
         try:
             info = self.path.lstat()
         except (FileNotFoundError, NotADirectoryError):
             return False
 
         return (
-            os.path.samestat(info, self.identity) and size <= info.st_size <= self.size
+            os.path.samestat(info, self.identity)
+            and size <= info.st_size <= self.size
         )
 
     def write(self, chunk):
@@ -87,13 +88,17 @@ class Upload:
 def read_notes(path):
     if not path or not path.exists():
         return []
+
     doc = json.loads(path.read_text(encoding="utf-8"))
     if (
         not isinstance(doc, dict)
         or doc.get("format") not in ("httpdir-1", "servedrop-1", "pyshare-1")
         or not isinstance(doc.get("notes"), list)
     ):
-        raise ValueError("Choose a new file or an existing httpdir message store.")
+        raise ValueError(
+            "Choose a new file or an existing httpdir message store."
+        )
+
     for note in doc["notes"]:
         if (
             not isinstance(note, dict)
@@ -108,6 +113,8 @@ def read_notes(path):
 
 
 class Session:
+    """Own the devices, transfers and messages for one running server."""
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.share = token()
@@ -116,21 +123,29 @@ class Session:
         self.networks = {}
         self.storage = Storage(cfg)
         self.lock = threading.RLock()
+
         self.devices = {}
         self.blocked = set()
         self.failures = {}
         self.uploads = {}
+
         self.tickets = {}
         self.history = deque(maxlen=100)
+
         self.notes = read_notes(cfg.messages)
         self.notes_version = token()
+
         self.last_active = time.monotonic()
         self.stop_at = None
         self.busy = 0
         self.streaming = 0
 
+    def active_devices(self):
+        cutoff = time.monotonic() - 20
+        with self.lock:
+            return [d for d in self.devices.values() if d.seen > cutoff]
+
     def check_transfer(self):
-        """Call under the session lock before publishing or starting a stream."""
         if self.cfg.once and (self.streaming or self.stop_at is not None):
             abort(409, "A transfer already claimed this one-transfer session.")
 
@@ -160,7 +175,11 @@ class Session:
             tmp = None
             try:
                 with tempfile.NamedTemporaryFile(
-                    "w", encoding="utf8", dir=path.parent, prefix=TEMP, delete=False
+                    "w",
+                    encoding="utf8",
+                    dir=path.parent,
+                    prefix=TEMP,
+                    delete=False,
                 ) as f:
                     tmp = Path(f.name)
                     json.dump({"format": "httpdir-1", "notes": notes}, f)
@@ -168,6 +187,7 @@ class Session:
             finally:
                 if tmp:
                     tmp.unlink(missing_ok=True)
+
         self.notes = notes
         self.notes_version = token()
 
@@ -178,24 +198,34 @@ class Session:
             abort(400)
         if self.cfg.max_size and size > self.cfg.max_size:
             abort(413, "File exceeds the upload limit.")
+
         with self.lock:
             self.check_transfer()
             if sum(u.saved is None for u in self.uploads.values()) >= 128:
                 abort(429, "Too many incomplete uploads.")
+
             dest = self.storage.target(name)
             if self.cfg.collision == "reject" and dest.exists():
                 abort(409, "A file with this name already exists.")
+
             key = token()
             path, identity = self.storage.temporary(dest)
             self.uploads[key] = Upload(path, identity, name, size, device.id)
             return key
 
-    def pending(self, device, key):
+    @contextmanager
+    def _upload(self, device, key):
+        """Check for cancellation again after waiting for a chunk writer."""
         with self.lock:
             item = self.uploads.get(key)
             if not item or item.owner != device.id:
                 abort(404, "Upload expired. Restart the transfer.")
-            return item
+
+        with item.lock:
+            with self.lock:
+                if self.uploads.get(key) is not item:
+                    abort(404, "Upload expired. Restart the transfer.")
+            yield item
 
     def _lost(self, key, item):
         with self.lock:
@@ -204,53 +234,57 @@ class Session:
         abort(410, "The partial file was lost. Restart the upload.")
 
     def progress(self, device, key):
-        item = self.pending(device, key)
-        with item.lock:
-            self.pending(device, key)
+        with self._upload(device, key) as item:
             if item.saved is None and not item.matches(item.offset):
                 self._lost(key, item)
             return {"offset": item.offset, "saved": item.saved}
 
     def append(self, device, key, offset, chunk):
-        item = self.pending(device, key)
-        with item.lock:
-            self.pending(device, key)
-            if item.saved or offset != item.offset or offset + len(chunk) > item.size:
+        """Acknowledge the final chunk only after the file is published."""
+        with self._upload(device, key) as item:
+            if (
+                item.saved
+                or offset != item.offset
+                or offset + len(chunk) > item.size
+            ):
                 abort(409, "Upload offset changed. Resume to retry.")
             if len(chunk) > CHUNK or (not chunk and item.size):
                 abort(400)
+
             if not item.write(chunk):
                 self._lost(key, item)
 
             item.touched = time.monotonic()
             if offset + len(chunk) == item.size:
-                with self.lock:
-                    self.check_transfer()
-                    if not device.host and device.ip in self.blocked:
-                        abort(403)
+                self._finish_upload(device, key, item)
 
-                    if not item.matches(item.size):
-                        self._lost(key, item)
-                    try:
-                        dest = self.storage.publish(item.path, item.name)
-                    except Conflict:
-                        item.discard()
-                        del self.uploads[key]
-                        raise
-                    except (FileNotFoundError, NotADirectoryError):
-                        if not item.matches(item.size):
-                            self._lost(key, item)
-                        raise
-
-                    item.saved = dest.relative_to(self.cfg.destination).as_posix()
-                    self.done(device, "Upload", item.saved, item.size)
             item.offset += len(chunk)
             return {"offset": item.offset, "saved": item.saved}
 
+    def _finish_upload(self, device, key, item):
+        with self.lock:
+            self.check_transfer()
+            if not device.host and device.ip in self.blocked:
+                abort(403)
+            if not item.matches(item.size):
+                self._lost(key, item)
+
+            try:
+                dest = self.storage.publish(item.path, item.name)
+            except Conflict:
+                item.discard()
+                del self.uploads[key]
+                raise
+            except (FileNotFoundError, NotADirectoryError):
+                if not item.matches(item.size):
+                    self._lost(key, item)
+                raise
+
+            item.saved = dest.relative_to(self.cfg.destination).as_posix()
+            self.done(device, "Upload", item.saved, item.size)
+
     def cancel(self, device, key):
-        item = self.pending(device, key)
-        with item.lock, self.lock:
-            self.pending(device, key)
+        with self._upload(device, key) as item, self.lock:
             if item.saved:
                 abort(409, "Upload already completed.")
             item.discard()
@@ -258,10 +292,13 @@ class Session:
             return item.name
 
     def sweep(self, shutdown=False):
+        """Expire idle transfers and report whether the server should stop."""
         with self.lock:
             current = time.monotonic()
             for key, item in list(self.uploads.items()):
-                expired = current - item.touched > (120 if item.saved else 3600)
+                expired = current - item.touched > (
+                    120 if item.saved else 3600
+                )
                 if (shutdown or expired) and item.lock.acquire(blocking=False):
                     try:
                         item.discard()
@@ -270,7 +307,11 @@ class Session:
                         pass
                     finally:
                         item.lock.release()
-            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > current}
+
+            self.tickets = {
+                k: v for k, v in self.tickets.items() if v[0] > current
+            }
+
             return (self.stop_at is not None and current >= self.stop_at) or (
                 self.cfg.timeout
                 and not self.busy

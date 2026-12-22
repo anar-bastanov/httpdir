@@ -1,5 +1,3 @@
-"""Filesystem boundaries shared by listings, downloads, ZIPs and uploads."""
-
 import os
 import re
 import stat
@@ -20,9 +18,11 @@ RESERVED = re.compile(
 def parts(value, *, writing=False):
     if not isinstance(value, str) or not value or len(value) > 4096:
         abort(400, "Invalid path.")
+
     result = value.split("/")
     if len(result) > 128:
         abort(400, "Path is too deep.")
+
     for name in result:
         if (
             not name
@@ -33,6 +33,7 @@ def parts(value, *, writing=False):
             or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
         ):
             abort(400, "Invalid path or reserved file name.")
+
         if (writing or os.name == "nt") and (
             name.endswith((" ", "."))
             or RESERVED.fullmatch(name.partition(".")[0].rstrip())
@@ -44,11 +45,14 @@ def parts(value, *, writing=False):
 
 def regular(info):
     return (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) and not (
-        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        getattr(info, "st_file_attributes", 0)
+        & stat.FILE_ATTRIBUTE_REPARSE_POINT
     )
 
 
 class Storage:
+    """Resolve client paths relative to the shared or receiving directory."""
+
     def __init__(self, cfg):
         self.cfg = cfg
         self.single = cfg.source.is_file()
@@ -57,21 +61,24 @@ class Storage:
     def check(self, path, *, writing=False):
         if path in self.cfg.protected:
             raise NotFound()
+
         try:
             info = path.lstat()
         except FileNotFoundError:
             if writing:
                 return None
             raise NotFound() from None
+
         if not regular(info):
             raise NotFound()
         if os.name == "nt" and path.resolve() != path:
-            # Includes DOS short-name aliases.
             raise NotFound()
+
         flags = getattr(info, "st_file_attributes", 0)
         if not self.cfg.hidden and (
             path.name.startswith(".")
-            or flags & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)
+            or flags
+            & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)
         ):
             raise NotFound("Hidden paths are disabled.")
         return info
@@ -80,9 +87,11 @@ class Storage:
         path = self.root
         if rel == "":
             return path, path.stat()
+
         names = parts(rel)
         if self.single and names != [self.cfg.source.name]:
             raise NotFound()
+
         for name in names:
             path /= name
             info = self.check(path)
@@ -117,17 +126,21 @@ class Storage:
         ]
 
     def selection(self, paths):
+        """Exclude selections already covered by a parent directory."""
         if not self.cfg.downloads:
             abort(403)
         if not isinstance(paths, list) or not 1 <= len(paths) <= 10000:
             abort(400, "Select files or folders.")
+
         chosen = set()
         for rel in paths:
             path, _ = self.lookup(rel)
             chosen.add(path)
-        # Remove children of selected directories, independent of input order.
+
         roots = sorted(
-            p for p in chosen if not any(parent in chosen for parent in p.parents)
+            p
+            for p in chosen
+            if not any(parent in chosen for parent in p.parents)
         )
         base = Path(os.path.commonpath([p.parent for p in roots]))
         if self.root in roots:
@@ -138,7 +151,11 @@ class Storage:
         pending = roots[::-1]
         while pending:
             path = pending.pop()
-            rel = path.relative_to(self.root).as_posix() if path != self.root else ""
+            rel = (
+                path.relative_to(self.root).as_posix()
+                if path != self.root
+                else ""
+            )
             _, info = self.lookup(rel)
             folder = stat.S_ISDIR(info.st_mode)
             if path != base:
@@ -157,6 +174,7 @@ class Storage:
             abort(409, "The upload directory has changed.")
         if create:
             path.mkdir(parents=True, exist_ok=True)
+
         for index, segment in enumerate(names):
             if not self.cfg.hidden and segment.startswith("."):
                 abort(400, "Hidden uploads are disabled.")
@@ -171,28 +189,34 @@ class Storage:
         return path
 
     def temporary(self, target):
-        # Stage on the target filesystem without creating empty directories
-        # for cancelled uploads. Never remove a directory on shutdown.
+        """Stage on the target filesystem without creating empty folders."""
         folder = target.parent
         while folder != folder.parent and not folder.exists():
             folder = folder.parent
-        with tempfile.NamedTemporaryFile(prefix=TEMP, dir=folder, delete=False) as f:
+
+        with tempfile.NamedTemporaryFile(
+            prefix=TEMP, dir=folder, delete=False
+        ) as f:
             return Path(f.name), os.fstat(f.fileno())
 
     def publish(self, temp, name):
+        """Claim the final name atomically, even across server processes."""
         dest = self.target(name, create=True)
         if self.cfg.collision == "overwrite":
             return self._replace(temp, dest)
 
         for n in range(10000):
             candidate = (
-                dest if not n else dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
+                dest
+                if not n
+                else dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
             )
             if candidate in self.cfg.protected:
                 continue
+
             try:
                 if os.name == "nt":
-                    temp.rename(candidate)  # Windows rename refuses an existing file.
+                    temp.rename(candidate)
                 else:
                     os.link(temp, candidate)
                     temp.unlink()
@@ -204,10 +228,10 @@ class Storage:
 
     @staticmethod
     def _replace(temp, dest):
+        """Retry transient Windows sharing errors from concurrent renames."""
         if dest.is_dir():
             abort(409, "A directory already has that name.")
 
-        # Windows can keep a competing rename's handle open briefly.
         for delay in (0.005, 0.02, 0.05):
             try:
                 return temp.replace(dest)
@@ -220,7 +244,7 @@ class Storage:
 
 
 class Sink:
-    """Non-seekable output for zipfile, drained between source blocks."""
+    """Buffer ZIP output until the next chunk can be sent to the client."""
 
     def __init__(self):
         self.data = bytearray()
@@ -242,13 +266,18 @@ class Sink:
 def stream_zip(entries):
     sink = Sink()
     with ZipFile(
-        sink, "w", compression=ZIP_DEFLATED, compresslevel=1, strict_timestamps=False
+        sink,
+        "w",
+        compression=ZIP_DEFLATED,
+        compresslevel=1,
+        strict_timestamps=False,
     ) as archive:
         for path, name, folder in entries:
             if folder:
                 archive.writestr(name + "/", b"")
                 yield from sink.drain()
                 continue
+
             info = ZipInfo.from_file(path, name, strict_timestamps=False)
             info.compress_type = ZIP_DEFLATED
             with (

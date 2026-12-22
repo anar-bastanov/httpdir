@@ -16,9 +16,14 @@ class Browser:
         self.session = app.extensions["httpdir"]
         self.url = f"/s/{self.session.share}/"
         if host:
-            assert self.client.get("/host/" + self.session.admin).status_code == 302
+            assert (
+                self.client.get("/host/" + self.session.admin).status_code
+                == 302
+            )
         else:
-            assert self.post("connect", pin=self.session.cfg.pin).json == {"ok": True}
+            assert self.post("connect", pin=self.session.cfg.pin).json == {
+                "ok": True
+            }
 
     def request(self, path, method="GET", **kwargs):
         headers = {"X-Httpdir": "1", **kwargs.pop("headers", {})}
@@ -30,7 +35,9 @@ class Browser:
         return self.request(path, "POST", json=data)
 
     def start(self, name, size):
-        return "uploads/" + self.post("uploads", name=name, size=size).json["id"]
+        return (
+            "uploads/" + self.post("uploads", name=name, size=size).json["id"]
+        )
 
     def put(self, key, data, offset=0):
         return self.request(key + "?offset=" + str(offset), "PUT", data=data)
@@ -65,8 +72,13 @@ def test_root_zip_filtered_zip_and_range(user, shared_dir):
     (shared_dir / "noise").touch()
     tree = {"x/": b"", "x/empty/": b"", "x/tést.txt": b"123456", "note": b"ok"}
     assert user.zip(["x/tést.txt", "x", "note", "note"]) == tree
-    assert user.zip(["x/empty", "x/tést.txt"]) == {"empty/": b"", "tést.txt": b"123456"}
+    assert user.zip(["x/empty", "x/tést.txt"]) == {
+        "empty/": b"",
+        "tést.txt": b"123456",
+    }
+
     assert user.zip([""]) == {**tree, "noise": b""}
+
     url = "file?path=x/t%C3%A9st.txt"
     assert user.request(url, "HEAD").data == b""
     response = user.request(url, headers={"Range": "bytes=2-"})
@@ -82,10 +94,12 @@ def test_upload(user, shared_dir):
     assert user.put(key, b"a" * CHUNK).json["offset"] == CHUNK
     assert user.put(key, b"b", 1).status_code == 409
     assert user.request(key).json["offset"] == CHUNK
+
     assert user.zip([""]) == {}
     assert user.put(key, b"b", CHUNK).json["saved"] == "new/big file"
     assert (shared_dir / "new/big file").read_bytes() == b"a" * CHUNK + b"b"
     assert user.put(user.start("zero", 0), b"").status_code == 200
+
     key = user.start("cancel", 2)
     user.put(key, b"1")
     user.request(key, "DELETE")
@@ -159,6 +173,7 @@ def test_links(user, shared_dir):
         _winapi.CreateJunction(str(shared_dir / "real"), str(link))
     assert user.post("uploads", name="link/x", size=1).status_code == 404
     assert user.request("list?path=link").status_code == 404
+
     assert user.zip([""]) == {"real/": b""}
 
 
@@ -167,10 +182,12 @@ def test_single_and_modes(shared_dir):
     file.write_bytes(b"test")
     (shared_dir / "other").touch()
     user = Browser(create_app(parse([str(file), "--read-only"])))
+
     assert user.zip([""]) == {"test": b"test"}
     assert user.request("file?path=other").status_code == 404
     assert user.post("uploads", name="x", size=10).status_code == 403
     assert user.post("notes", text="x").status_code == 403
+
     for mode in ["--text-only", "--upload-only"]:
         user = Browser(create_app(parse([str(shared_dir), mode])))
         assert user.request("list").status_code == 403
@@ -195,12 +212,21 @@ def test_concurrent_collisions(shared_dir):
     assert {p.read_bytes() for p in shared_dir.iterdir()} == {
         bytes([i]) for i in range(10)
     }
+
     for policy in ["reject", "overwrite"]:
-        user = Browser(create_app(Config(shared_dir, shared_dir, collision=policy)))
+        user = Browser(
+            create_app(Config(shared_dir, shared_dir, collision=policy))
+        )
         if policy == "reject":
-            assert user.post("uploads", name="name.txt", size=1).status_code == 409
+            assert (
+                user.post("uploads", name="name.txt", size=1).status_code
+                == 409
+            )
         else:
-            assert user.put(user.start("name.txt", 1), b"x").json["saved"] == "name.txt"
+            assert (
+                user.put(user.start("name.txt", 1), b"x").json["saved"]
+                == "name.txt"
+            )
             assert (shared_dir / "name.txt").read_bytes() == b"x"
 
 
@@ -212,15 +238,19 @@ def test_pin_devices_and_ownership(shared_dir):
     assert other.request(guest.start("private", 1)).status_code == 404
     assert guest.post("devices", id="no").status_code == 403
     assert guest.request("status").json["devices"] == []
+
     fresh = app.test_client()
     assert fresh.get(guest.url + "list").status_code == 401
     assert fresh.post(guest.url + "connect", json={}).status_code == 403
     for i in range(6):
         assert fresh.post(
-            guest.url + "connect", json={"pin": "0000"}, headers={"X-Httpdir": "1"}
+            guest.url + "connect",
+            json={"pin": "0000"},
+            headers={"X-Httpdir": "1"},
         ).status_code == (401 if i < 5 else 429)
     assert (
-        host.post("devices", id=guest.request("status").json["id"]).status_code == 200
+        host.post("devices", id=guest.request("status").json["id"]).status_code
+        == 200
     )
     assert guest.request("status").status_code == 403
     assert host.post("devices", unblock="127.0.0.1").status_code == 200
@@ -251,7 +281,9 @@ def test_notes_persistence_and_exclusion(shared_dir):
 @pytest.mark.parametrize("old_name", ["servedrop", "pyshare"])
 def test_previous_session_files(shared_dir, old_name):
     state = shared_dir / "messages.json"
-    state.write_text('{"format":"' + old_name + '-1","notes":[]}', encoding="utf8")
+    state.write_text(
+        '{"format":"' + old_name + '-1","notes":[]}', encoding="utf8"
+    )
     (shared_dir / f".{old_name}-partial").touch()
     user = Browser(
         create_app(
@@ -269,11 +301,14 @@ def test_previous_session_files(shared_dir, old_name):
     )
     assert user.post("notes", text="new message").status_code == 200
     assert "httpdir-1" in state.read_text(encoding="utf8")
+
     assert user.zip([""]) == {}
 
 
 def test_limits_and_idle(shared_dir):
-    cfg = parse([str(shared_dir), "--max-size", "2KiB", "--timeout", "2m", "--once"])
+    cfg = parse(
+        [str(shared_dir), "--max-size", "2KiB", "--timeout", "2m", "--once"]
+    )
     assert cfg.max_size == 2048 and cfg.timeout == 120
     user = Browser(create_app(cfg))
     assert user.post("uploads", name="x", size=2049).status_code == 413
@@ -319,7 +354,16 @@ def test_cross_folder_selection_and_private_files(shared_dir):
         path.write_bytes(b"test fixture")
     user = Browser(
         create_app(
-            parse([str(shared_dir), "--key", str(key), "--cert", str(cert), "--hidden"])
+            parse(
+                [
+                    str(shared_dir),
+                    "--key",
+                    str(key),
+                    "--cert",
+                    str(cert),
+                    "--hidden",
+                ]
+            )
         )
     )
     assert user.zip(["beta/same.txt", "alpha/same.txt"]) == {

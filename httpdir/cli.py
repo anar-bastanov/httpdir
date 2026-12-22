@@ -4,7 +4,6 @@ import socket
 import sys
 import tempfile
 import threading
-import time
 import webbrowser
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -26,7 +25,10 @@ log = logging.getLogger("httpdir")
 class HTTPServer(Server):
     def error_log(self, msg="", level=logging.INFO, traceback=False):
         log.log(
-            level, "%s", msg, exc_info=traceback and log.isEnabledFor(logging.DEBUG)
+            level,
+            "%s",
+            msg,
+            exc_info=traceback and log.isEnabledFor(logging.DEBUG),
         )
 
 
@@ -35,33 +37,39 @@ def addresses(bind, qr=None):
         networks = {bind: ""}
     else:
         networks = interfaces()
+
     if qr is not None and qr != "all":
         if qr not in networks:
-            raise ValueError("Choose --qr all or one of " + ", ".join(networks))
+            raise ValueError(
+                "Choose --qr all or one of " + ", ".join(networks)
+            )
         networks = {qr: networks[qr], **networks}
     return networks
 
 
 def interfaces():
+    """List local IPv4 addresses, preferring the default route."""
     networks = {}
     try:
-        # Route lookup only. No datagrams are sent.
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("192.0.2.1", 80))
             networks[probe.getsockname()[0]] = ""
     except OSError:
         pass
+
     try:
         import ifaddr
 
         for adapter in ifaddr.get_adapters():
-            # WSL assigns a non-127 address to its loopback interface for DNS.
             if adapter.name.partition(":")[0] in {"lo", "lo0"}:
                 continue
+
             for address in adapter.ips:
                 if address.is_IPv4:
                     name = address.nice_name or adapter.nice_name or ""
-                    networks[address.ip] = "".join(c for c in name if c.isprintable())
+                    networks[address.ip] = "".join(
+                        c for c in name if c.isprintable()
+                    )
     except (ImportError, OSError, ValueError, AssertionError) as error:
         log.debug("Cannot list network adapters: %s", error)
         try:
@@ -69,12 +77,12 @@ def interfaces():
                 networks.setdefault(ip, "")
         except OSError:
             pass
+
     usable = {
         ip: name
         for ip, name in networks.items()
         if not ip.startswith("127.") and ip != "0.0.0.0"
     }
-    # Link-local addresses often belong to disconnected adapters.
     ordered = sorted(usable, key=lambda ip: ip.startswith("169.254."))
     return {ip: usable[ip] for ip in ordered} or {"127.0.0.1": "Loopback"}
 
@@ -82,12 +90,16 @@ def interfaces():
 def print_links(cfg, networks, urls):
     for name, url in zip(networks.values(), urls):
         print("  Share     ", f"{name}  {url}" if name else url)
+
     if len(urls) > 1:
         print(
-            "\n  Switch networks in Connect on the host page, or start with --qr IP or --qr all."
+            "\n  Switch networks in Connect on the host page, "
+            "or start with --qr IP or --qr all."
         )
+
     if cfg.no_qr:
         return
+
     for ip, url in zip(networks, urls):
         name = networks[ip]
         print(f"\n  QR code for {ip}" + (f" ({name})" if name else ""))
@@ -101,8 +113,9 @@ def print_links(cfg, networks, urls):
 
 
 class TLSAdapter(BuiltinSSLAdapter):
+    """Defer TLS handshakes so idle sockets cannot stall the accept loop."""
+
     def wrap(self, sock):
-        # Cheroot calls wrap on the one thread accepting every connection.
         try:
             return self.context.wrap_socket(
                 sock, server_side=True, do_handshake_on_connect=False
@@ -113,8 +126,6 @@ class TLSAdapter(BuiltinSSLAdapter):
 
 class TLSConnection(HTTPConnection):
     def communicate(self):
-        # This runs in a worker. A browser can open extra sockets and leave
-        # them idle while it waits for the user to accept a certificate.
         if self.ssl_env is None:
             try:
                 self.socket.settimeout(8)
@@ -122,7 +133,9 @@ class TLSConnection(HTTPConnection):
                 self.socket.settimeout(self.server.timeout)
                 self.ssl_env = self.server.ssl_adapter.get_environ(self.socket)
             except OSError as error:
-                log.debug("%s TLS handshake ended: %s", self.remote_addr, error)
+                log.debug(
+                    "%s TLS handshake ended: %s", self.remote_addr, error
+                )
                 return False
         return super().communicate()
 
@@ -130,6 +143,7 @@ class TLSConnection(HTTPConnection):
 def tls_adapter(cfg, ips):
     if cfg.cert:
         return TLSAdapter(str(cfg.cert), str(cfg.key))
+
     try:
         from cryptography import x509
     except ImportError as e:
@@ -158,7 +172,8 @@ def tls_adapter(cfg, ips):
         .sign(key, hashes.SHA256())
     )
     print(
-        "Self-signed certificate. Verify its SHA-256 fingerprint on the other device:"
+        "Self-signed certificate. Verify this SHA-256 fingerprint "
+        "on the other device."
     )
     print(cert.fingerprint(hashes.SHA256()).hex(":"))
     with tempfile.TemporaryDirectory() as folder:
@@ -177,10 +192,11 @@ def tls_adapter(cfg, ips):
 
 @contextmanager
 def message_lock(path):
-    """Lock a stable sidecar since each save replaces the message file."""
+    """Lock a sidecar because saving messages replaces the JSON file."""
     if path is None:
         yield
         return
+
     path.parent.mkdir(parents=True, exist_ok=True)
     sidecar = path.with_name(".httpdir-" + path.name + ".lock")
     with sidecar.open("a+b") as lock:
@@ -196,65 +212,86 @@ def message_lock(path):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as error:
             raise RuntimeError(
-                f"Cannot lock {path}. Choose a separate --messages file for each server."
+                f"Cannot lock {path}. "
+                "Choose a separate --messages file for each server."
             ) from error
         yield
 
 
+def _print_startup(cfg, session, admin):
+    print(f"\n  httpdir {__version__}  /  Press Ctrl+C to stop\n")
+
+    if cfg.downloads:
+        print("  Sharing   ", cfg.source)
+    if cfg.uploads:
+        print("  Receiving ", cfg.destination)
+    if not cfg.https:
+        print("  HTTP is unencrypted. Use only on a trusted network.")
+    if cfg.collision == "overwrite" and cfg.uploads:
+        print(
+            "  Warning: uploads can replace existing files in the destination."
+        )
+
+    print("\n  Host only ", admin)
+    print_links(cfg, session.networks, session.urls)
+    print("  Ready. Keep the host link private.", flush=True)
+
+
 def run(cfg):
+    """Serve until interrupted, idle or finished with a single transfer."""
     cfg.bind = socket.gethostbyname(cfg.bind)
     networks = addresses(cfg.bind, cfg.qr)
     local = "127.0.0.1" if cfg.bind == "0.0.0.0" else cfg.bind
+
     app = create_app(cfg)
     session = app.extensions["httpdir"]
     server = HTTPServer(
-        (cfg.bind, cfg.port), app, numthreads=16, timeout=60, accepted_queue_size=64
+        (cfg.bind, cfg.port),
+        app,
+        numthreads=16,
+        timeout=60,
+        accepted_queue_size=64,
     )
     server.max_request_header_size = 32768
     server.max_request_body_size = CHUNK
+
     if cfg.https:
         server.ConnectionClass = TLSConnection
         server.ssl_adapter = tls_adapter(cfg, [*networks, local])
+
     try:
         server.prepare()
     except OSError as error:
         if server.socket:
             server.socket.close()
         raise RuntimeError(
-            f"Cannot listen on {cfg.bind}:{cfg.port}. Check --bind or use --port 0 for a free port. ({error})"
+            f"Cannot listen on {cfg.bind}:{cfg.port}. "
+            f"Check --bind or use --port 0 for a free port. ({error})"
         ) from error
+
     worker = threading.Thread(target=server.serve, daemon=True)
     worker.start()
     try:
         port = server.bind_addr[1]
         scheme = "https" if cfg.https else "http"
-        urls = [f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in networks]
+        urls = [
+            f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in networks
+        ]
         session.urls = urls
         session.networks = networks
         admin = f"{scheme}://{local}:{port}/host/{session.admin}"
-        print(f"\n  httpdir {__version__}  /  Press Ctrl+C to stop\n")
-        if cfg.downloads:
-            print("  Sharing   ", cfg.source)
-        if cfg.uploads:
-            print("  Receiving ", cfg.destination)
-        if not cfg.https:
-            print("  HTTP is unencrypted. Use only on a trusted network.")
-        if cfg.collision == "overwrite" and cfg.uploads:
-            print("  Warning: uploads can replace existing files in the destination.")
-        print("\n  Host only ", admin)
-        print_links(cfg, networks, urls)
-        print("  Ready. Keep the host link private.", flush=True)
+
+        _print_startup(cfg, session, admin)
         if cfg.open:
             webbrowser.open(admin)
+
         count = 0
         while worker.is_alive():
             worker.join(0.4)
             if session.sweep():
                 break
-            with session.lock:
-                active = sum(
-                    time.monotonic() - d.seen < 20 for d in session.devices.values()
-                )
+
+            active = len(session.active_devices())
             if count != active:
                 count = active
                 log.info("Active browsers: %d", active)
@@ -270,6 +307,7 @@ def run(cfg):
 def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
     try:
         cfg = parse(argv)
         logging.basicConfig(

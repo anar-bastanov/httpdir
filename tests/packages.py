@@ -1,5 +1,3 @@
-"""Exercise the packaged servers on the loopback interface."""
-
 import http.cookiejar
 import json
 import ssl
@@ -8,14 +6,21 @@ import sys
 import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.request import HTTPCookieProcessor, HTTPSHandler, Request, build_opener
+from urllib.request import (
+    HTTPCookieProcessor,
+    HTTPSHandler,
+    Request,
+    build_opener,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def smoke(command, tls=False):
     print("Testing", command, flush=True)
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf8"))["project"]
+    with (ROOT / "pyproject.toml").open("rb") as manifest:
+        project = tomllib.load(manifest)["project"]
+
     version = subprocess.check_output(
         [*command, "--version"], text=True, cwd=ROOT / "dist", timeout=10
     ).strip()
@@ -51,7 +56,6 @@ def smoke(command, tls=False):
                     links["guest"] = line.split()[-1]
                 if "Ready." in line:
                     break
-            # Isolated local test with a fresh ephemeral certificate.
             client = build_opener(
                 HTTPCookieProcessor(http.cookiejar.CookieJar()),
                 HTTPSHandler(context=ssl._create_unverified_context()),

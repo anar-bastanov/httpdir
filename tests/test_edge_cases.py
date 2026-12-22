@@ -103,10 +103,13 @@ def test_versions():
     from pathlib import Path
 
     version = tomllib.loads(
-        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text("utf8")
+        (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            "utf8"
+        )
     )["project"]["version"]
     assert __version__ == version
     assert version_for("v" + version) == ("httpdir", version)
+
     for tag in (
         version,
         "v" + version + "rc1",
@@ -148,7 +151,10 @@ def test_malformed_requests(shared_dir):
     )
     assert (
         user.request(
-            "uploads", "POST", json={}, headers={"Origin": "https://wrong.example"}
+            "uploads",
+            "POST",
+            json={},
+            headers={"Origin": "https://wrong.example"},
         ).status_code
         == 403
     )
@@ -170,22 +176,27 @@ def race(*calls):
 def test_two_tabs_replay_and_cancel(shared_dir):
     app = create_app(Config(shared_dir, shared_dir))
     first, second = Browser(app), Browser(app)
-    # Both tabs share a session cookie but have independent HTTP clients.
     name = "ps_" + first.session.share
     value = first.client.get_cookie(name, path=first.url).value
     second.client.set_cookie(name, value, path=second.url)
+
     key = first.start("one.txt", 2)
-    assert race(lambda: first.put(key, b"a"), lambda: second.put(key, b"a")) == [
+    assert race(
+        lambda: first.put(key, b"a"), lambda: second.put(key, b"a")
+    ) == [
         200,
         409,
     ]
     assert second.request(key).json["offset"] == 1
-    assert race(lambda: first.put(key, b"b", 1), lambda: second.put(key, b"b", 1)) == [
+    assert race(
+        lambda: first.put(key, b"b", 1), lambda: second.put(key, b"b", 1)
+    ) == [
         200,
         409,
     ]
     assert (shared_dir / "one.txt").read_bytes() == b"ab"
     assert second.request(key, "DELETE").status_code == 409
+
     other = second.start("two.txt", 1)
     codes = race(
         lambda: first.put(other, b"c"), lambda: second.request(other, "DELETE")
@@ -209,7 +220,9 @@ def test_collision_on_last_chunk(shared_dir, policy, separate_servers):
     assert first.put(a, b"abc").status_code == 200
     assert second.put(b, b"123").status_code == 200
 
-    results = race(lambda: first.put(a, b"def", 3), lambda: second.put(b, b"456", 3))
+    results = race(
+        lambda: first.put(a, b"def", 3), lambda: second.put(b, b"456", 3)
+    )
     assert results == ([200, 409] if policy == "reject" else [200, 200])
     files = {p.name: p.read_bytes() for p in (inbox / "photos").iterdir()}
     if policy == "rename":
@@ -322,7 +335,9 @@ def test_network_choices(monkeypatch, capsys):
                 ifaddr.IP(("::1", 0, 0), 128, "eth0"),
             ],
         ),
-        ifaddr.Adapter("wlan0", "Wireless", [ifaddr.IP("10.1.2.3", 24, "Wi-Fi\n")]),
+        ifaddr.Adapter(
+            "wlan0", "Wireless", [ifaddr.IP("10.1.2.3", 24, "Wi-Fi\n")]
+        ),
     ]
     monkeypatch.setattr(ifaddr, "get_adapters", lambda: adapters)
     networks = addresses("0.0.0.0")
@@ -360,6 +375,7 @@ def test_qr_host_only(shared_dir):
 def test_activity_logs(shared_dir, caplog):
     app = create_app(Config(shared_dir, shared_dir, pin="729104"))
     caplog.set_level(logging.INFO, logger="httpdir")
+
     user = Browser(app)
     user.request("status")
     user.request("list")
@@ -410,24 +426,40 @@ def test_https_with_idle_connection_and_rejected_certificate(shared_dir):
         "12",
     ]
     with subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8"
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf8",
     ) as server:
         try:
-            url = next(line.split()[-1] for line in server.stdout if "  Share " in line)
+            url = next(
+                line.split()[-1]
+                for line in server.stdout
+                if "  Share " in line
+            )
             address = urlsplit(url)
             with pytest.raises(URLError) as rejected:
-                urlopen(url, context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), timeout=3)
-            assert isinstance(rejected.value.reason, ssl.SSLCertVerificationError)
+                urlopen(
+                    url,
+                    context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+                    timeout=3,
+                )
+            assert isinstance(
+                rejected.value.reason, ssl.SSLCertVerificationError
+            )
 
-            # Leave an extra TCP connection idle, as a browser preconnect can do.
-            with socket.create_connection((address.hostname, address.port), timeout=3):
+            with socket.create_connection(
+                (address.hostname, address.port), timeout=3
+            ):
                 cert = ssl.get_server_certificate(
                     (address.hostname, address.port), timeout=3
                 )
                 trusted = ssl.create_default_context(cadata=cert)
 
                 def fetch(path):
-                    with urlopen(url + path, context=trusted, timeout=3) as response:
+                    with urlopen(
+                        url + path, context=trusted, timeout=3
+                    ) as response:
                         return response.read()
 
                 with ThreadPoolExecutor(3) as pool:

@@ -11,7 +11,8 @@ def _version():
 
     manifest = root / "pyproject.toml"
     if manifest.is_file():
-        project = tomllib.loads(manifest.read_text(encoding="utf-8")).get("project", {})
+        with manifest.open("rb") as file:
+            project = tomllib.load(file).get("project", {})
         if project.get("name") == "httpdir":
             return project["version"]
 
