@@ -52,8 +52,6 @@ class Storage:
         self.cfg = cfg
         self.single = cfg.source.is_file()
         self.root = cfg.source.parent if self.single else cfg.source
-        if cfg.uploads:
-            cfg.destination.mkdir(parents=True, exist_ok=True)
 
     def check(self, path, *, writing=False):
         if path in self.cfg.protected:
@@ -151,30 +149,37 @@ class Storage:
         base, roots = self.selection(paths)
         return stream_zip(self.entries(base, roots))
 
-    def target(self, name):
+    def target(self, name, *, create=False):
         names = parts(name, writing=True)
         path = self.cfg.destination
+        if path.resolve() != path:
+            abort(409, "The upload directory has changed.")
+        if create:
+            path.mkdir(parents=True, exist_ok=True)
         for index, segment in enumerate(names):
             if not self.cfg.hidden and segment.startswith("."):
                 abort(400, "Hidden uploads are disabled.")
             path /= segment
             info = self.check(path, writing=True)
             if index < len(names) - 1:
-                if info is None:
+                if info is None and create:
                     path.mkdir(exist_ok=True)
                     info = self.check(path)
-                if not stat.S_ISDIR(info.st_mode):
+                if info and not stat.S_ISDIR(info.st_mode):
                     abort(409, "A file blocks this directory.")
         return path
 
-    def temporary(self):
-        with tempfile.NamedTemporaryFile(
-            prefix=TEMP, dir=self.cfg.destination, delete=False
-        ) as f:
+    def temporary(self, target):
+        # Stage on the target filesystem without creating empty directories
+        # for cancelled uploads. Never remove a directory on shutdown.
+        folder = target.parent
+        while folder != folder.parent and not folder.exists():
+            folder = folder.parent
+        with tempfile.NamedTemporaryFile(prefix=TEMP, dir=folder, delete=False) as f:
             return Path(f.name)
 
     def publish(self, temp, name):
-        dest = self.target(name)
+        dest = self.target(name, create=True)
         if self.cfg.collision == "overwrite":
             if dest.is_dir():
                 abort(409, "A directory already has that name.")

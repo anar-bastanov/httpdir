@@ -82,7 +82,7 @@ def test_upload(user, shared_dir):
     assert user.put(key, b"a" * CHUNK).json["offset"] == CHUNK
     assert user.put(key, b"b", 1).status_code == 409
     assert user.request(key).json["offset"] == CHUNK
-    assert user.zip([""]) == {"new/": b""}
+    assert user.zip([""]) == {}
     assert user.put(key, b"b", CHUNK).json["saved"] == "new/big file"
     assert (shared_dir / "new/big file").read_bytes() == b"a" * CHUNK + b"b"
     assert user.put(user.start("zero", 0), b"").status_code == 200
@@ -91,6 +91,38 @@ def test_upload(user, shared_dir):
     user.request(key, "DELETE")
     assert user.request(key).status_code == 404
     assert not list(shared_dir.glob(".httpdir-*"))
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_unused_destination(shared_dir, existing):
+    inbox = shared_dir / "Received"
+    if existing:
+        inbox.mkdir()
+    user = Browser(create_app(parse([str(shared_dir)])))
+    assert inbox.exists() == existing
+    key = user.start("nested/file.txt", 2)
+    assert user.put(key, b"x").status_code == 200
+    assert inbox.exists() == existing
+    assert user.request(key, "DELETE").status_code == 200
+    assert inbox.exists() == existing
+    user.start("another/file.txt", 2)
+    user.session.sweep(shutdown=True)
+    assert inbox.exists() == existing
+    assert not list(shared_dir.rglob(".httpdir-*"))
+    assert not (inbox / "another").exists()
+
+
+def test_servers_share_new_destination(shared_dir):
+    inbox = shared_dir / "new" / "inbox"
+    a, b = (Browser(create_app(Config(shared_dir, inbox))) for _ in range(2))
+    pending = a.start("partial/file", 1)
+    key = b.start("saved/file", 1)
+    assert not inbox.parent.exists()
+    assert b.put(key, b"x").status_code == 200
+    assert a.request(pending, "DELETE").status_code == 200
+    a.session.sweep(shutdown=True)
+    assert (inbox / "saved/file").read_bytes() == b"x"
+    assert not (inbox / "partial").exists()
 
 
 @pytest.mark.parametrize(

@@ -146,7 +146,9 @@ class Session:
             if self.cfg.collision == "reject" and dest.exists():
                 abort(409, "A file with this name already exists.")
             key = token()
-            self.uploads[key] = Upload(self.storage.temporary(), name, size, device.id)
+            self.uploads[key] = Upload(
+                self.storage.temporary(dest), name, size, device.id
+            )
             return key
 
     def pending(self, device, key):

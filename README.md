@@ -29,7 +29,7 @@ Or simply run `httpdir`. Use `--open` to open the host page on your computer. Ke
 * **Text** lets you send links and snippets in either direction.
 * **Transfers** shows the transfer history and lets you pause, resume or cancel uploads. Keep the tab open to resume.
 
-By default, httpdir shares the current directory on port 8000 and saves uploads to `Received` inside it. Anyone in the session can download those files. Use `-d` to put incoming files elsewhere.
+By default, httpdir shares the current directory on port 8000 and creates `Received` inside it when the first upload finishes. Anyone in the session can download those files. Use `-d` to put incoming files elsewhere.
 
 > [!WARNING]
 > HTTP traffic is unencrypted. Use a trusted network and share only what you intend to make available.
