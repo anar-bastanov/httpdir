@@ -1,0 +1,210 @@
+"""Per-run state. Locks protect metadata, never socket I/O."""
+
+import json
+import os
+import tempfile
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from secrets import token_urlsafe
+
+from werkzeug.exceptions import abort
+
+from .config import CHUNK
+from .storage import TEMP, Storage
+
+
+def token():
+    return token_urlsafe(20)
+
+
+def now():
+    return int(time.time() * 1000)
+
+
+@dataclass
+class Device:
+    ip: str
+    name: str
+    host: bool = False
+    id: str = field(default_factory=token)
+    seen: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class Upload:
+    path: Path
+    name: str
+    size: int
+    owner: str
+    offset: int = 0
+    saved: str | None = None
+    touched: float = field(default_factory=time.monotonic)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+def read_notes(path):
+    if not path or not path.exists():
+        return []
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if (
+        not isinstance(doc, dict)
+        or doc.get("format") not in ("httpdir-1", "servedrop-1", "pyshare-1")
+        or not isinstance(doc.get("notes"), list)
+    ):
+        raise ValueError("Choose a new file or an existing httpdir message store.")
+    for note in doc["notes"]:
+        if (
+            not isinstance(note, dict)
+            or not isinstance(note.get("time"), int)
+            or any(
+                not isinstance(note.get(k), str)
+                for k in ("text", "id", "owner", "name")
+            )
+        ):
+            raise ValueError("Invalid message in httpdir message store.")
+    return doc["notes"][:100]
+
+
+class Session:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.share = token()
+        self.admin = token()
+        self.urls = []
+        self.storage = Storage(cfg)
+        self.lock = threading.RLock()
+        self.devices = {}
+        self.blocked = set()
+        self.failures = {}
+        self.uploads = {}
+        self.tickets = {}
+        self.history = deque(maxlen=100)
+        self.notes = read_notes(cfg.messages)
+        self.notes_version = token()
+        self.last_active = time.monotonic()
+        self.stop_at = None
+        self.busy = 0
+        self.streaming = 0
+
+    def check_transfer(self):
+        """Call under the session lock before publishing or starting a stream."""
+        if self.cfg.once and (self.streaming or self.stop_at is not None):
+            abort(409, "A transfer already claimed this one-transfer session.")
+
+    def touch(self):
+        self.last_active = time.monotonic()
+
+    def done(self, device, kind, name, size):
+        with self.lock:
+            self.touch()
+            self.history.appendleft(
+                {
+                    "device": device.name,
+                    "owner": device.id,
+                    "kind": kind,
+                    "name": name,
+                    "size": size,
+                    "time": now(),
+                }
+            )
+            if self.cfg.once and self.stop_at is None:
+                self.stop_at = time.monotonic() + 1.5
+
+    def update_notes(self, notes):
+        path = self.cfg.messages
+        if path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    "w", encoding="utf8", dir=path.parent, prefix=TEMP, delete=False
+                ) as f:
+                    tmp = Path(f.name)
+                    json.dump({"format": "httpdir-1", "notes": notes}, f)
+                os.replace(tmp, path)
+            finally:
+                if tmp:
+                    tmp.unlink(missing_ok=True)
+        self.notes = notes
+        self.notes_version = token()
+
+    def begin(self, device, name, size):
+        if not self.cfg.uploads:
+            abort(403)
+        if type(size) is not int or not 0 <= size < 2**53:
+            abort(400)
+        if self.cfg.max_size and size > self.cfg.max_size:
+            abort(413, "File exceeds the upload limit.")
+        with self.lock:
+            self.check_transfer()
+            if sum(u.saved is None for u in self.uploads.values()) >= 128:
+                abort(429, "Too many incomplete uploads.")
+            dest = self.storage.target(name)
+            if self.cfg.collision == "reject" and dest.exists():
+                abort(409, "A file with this name already exists.")
+            key = token()
+            self.uploads[key] = Upload(self.storage.temporary(), name, size, device.id)
+            return key
+
+    def pending(self, device, key):
+        with self.lock:
+            item = self.uploads.get(key)
+            if not item or item.owner != device.id:
+                abort(404, "Upload expired. Restart the transfer.")
+            return item
+
+    def append(self, device, key, offset, chunk):
+        item = self.pending(device, key)
+        with item.lock:
+            self.pending(device, key)
+            if item.saved or offset != item.offset or offset + len(chunk) > item.size:
+                abort(409, "Upload offset changed. Resume to retry.")
+            if len(chunk) > CHUNK or (not chunk and item.size):
+                abort(400)
+            with item.path.open("r+b") as f:
+                f.seek(offset)
+                f.write(chunk)
+                f.truncate()
+            item.touched = time.monotonic()
+            if offset + len(chunk) == item.size:
+                with self.lock:
+                    self.check_transfer()
+                    if not device.host and device.ip in self.blocked:
+                        abort(403)
+                    dest = self.storage.publish(item.path, item.name)
+                    item.saved = dest.relative_to(self.cfg.destination).as_posix()
+                    self.done(device, "Upload", item.saved, item.size)
+            item.offset += len(chunk)
+            return {"offset": item.offset, "saved": item.saved}
+
+    def cancel(self, device, key):
+        item = self.pending(device, key)
+        with item.lock, self.lock:
+            if item.saved:
+                abort(409, "Upload already completed.")
+            item.path.unlink(missing_ok=True)
+            self.uploads.pop(key, None)
+
+    def sweep(self, shutdown=False):
+        with self.lock:
+            current = time.monotonic()
+            for key, item in list(self.uploads.items()):
+                expired = current - item.touched > (120 if item.saved else 3600)
+                if (shutdown or expired) and item.lock.acquire(blocking=False):
+                    try:
+                        item.path.unlink(missing_ok=True)
+                        del self.uploads[key]
+                    except OSError:
+                        pass
+                    finally:
+                        item.lock.release()
+            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > current}
+            return (self.stop_at is not None and current >= self.stop_at) or (
+                self.cfg.timeout
+                and not self.busy
+                and not self.streaming
+                and current - self.last_active >= self.cfg.timeout
+            )

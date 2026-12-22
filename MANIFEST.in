@@ -1,0 +1,5 @@
+include main.py requirements.txt
+include CONTRIBUTING.md
+include tools/package.py tools/check_release.py
+recursive-include tests *.py
+recursive-include httpdir/web *.css *.html *.js

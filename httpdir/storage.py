@@ -1,0 +1,242 @@
+"""Filesystem boundaries shared by listings, downloads, ZIPs and uploads."""
+
+import os
+import re
+import stat
+import tempfile
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+from werkzeug.exceptions import BadRequest, NotFound, abort
+
+BLOCK = 256 * 1024
+TEMP = ".httpdir-"
+RESERVED = re.compile(
+    r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])", re.IGNORECASE
+)
+
+
+def parts(value, *, writing=False):
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        abort(400, "Invalid path.")
+    result = value.split("/")
+    if len(result) > 128:
+        abort(400, "Path is too deep.")
+    for name in result:
+        if (
+            not name
+            or name in (".", "..")
+            or "\\" in name
+            or ":" in name
+            or name.casefold().startswith((TEMP, ".servedrop-", ".pyshare-"))
+            or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in name)
+        ):
+            abort(400, "Invalid path or reserved file name.")
+        if (writing or os.name == "nt") and (
+            name.endswith((" ", "."))
+            or RESERVED.fullmatch(name.partition(".")[0].rstrip())
+            or any(c in '<>"|?*' for c in name)
+        ):
+            abort(400, "Choose a portable file name.")
+    return result
+
+
+def regular(info):
+    return (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)) and not (
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+class Storage:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.single = cfg.source.is_file()
+        self.root = cfg.source.parent if self.single else cfg.source
+        if cfg.uploads:
+            cfg.destination.mkdir(parents=True, exist_ok=True)
+
+    def check(self, path, *, writing=False):
+        if path in self.cfg.protected:
+            raise NotFound()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if writing:
+                return None
+            raise NotFound() from None
+        if not regular(info):
+            raise NotFound()
+        if os.name == "nt" and path.resolve() != path:
+            # Includes DOS short-name aliases.
+            raise NotFound()
+        flags = getattr(info, "st_file_attributes", 0)
+        if not self.cfg.hidden and (
+            path.name.startswith(".")
+            or flags & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)
+        ):
+            raise NotFound("Hidden paths are disabled.")
+        return info
+
+    def lookup(self, rel):
+        path = self.root
+        if rel == "":
+            return path, path.stat()
+        names = parts(rel)
+        if self.single and names != [self.cfg.source.name]:
+            raise NotFound()
+        for name in names:
+            path /= name
+            info = self.check(path)
+        if self.single and not stat.S_ISREG(info.st_mode):
+            raise NotFound()
+        return path, info
+
+    def children(self, folder):
+        paths = [self.cfg.source] if self.single else folder.iterdir()
+        for path in paths:
+            try:
+                parts(path.name)
+                info = self.check(path)
+                if self.single and not stat.S_ISREG(info.st_mode):
+                    continue
+            except (OSError, NotFound, BadRequest):
+                continue
+            yield path, info
+
+    def listing(self, rel):
+        folder, info = self.lookup(rel)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotFound()
+        return [
+            {
+                "name": p.name,
+                "folder": stat.S_ISDIR(s.st_mode),
+                "size": s.st_size,
+                "modified": int(s.st_mtime * 1000),
+            }
+            for p, s in self.children(folder)
+        ]
+
+    def selection(self, paths):
+        if not self.cfg.downloads:
+            abort(403)
+        if not isinstance(paths, list) or not 1 <= len(paths) <= 10000:
+            abort(400, "Select files or folders.")
+        chosen = set()
+        for rel in paths:
+            path, _ = self.lookup(rel)
+            chosen.add(path)
+        # Remove children of selected directories, independent of input order.
+        roots = sorted(
+            p for p in chosen if not any(parent in chosen for parent in p.parents)
+        )
+        base = Path(os.path.commonpath([p.parent for p in roots]))
+        if self.root in roots:
+            base = self.root
+        return base, roots
+
+    def entries(self, base, roots):
+        pending = roots[::-1]
+        while pending:
+            path = pending.pop()
+            rel = path.relative_to(self.root).as_posix() if path != self.root else ""
+            _, info = self.lookup(rel)
+            folder = stat.S_ISDIR(info.st_mode)
+            if path != base:
+                yield path, path.relative_to(base).as_posix(), folder
+            if folder:
+                pending.extend(p for p, _ in self.children(path))
+
+    def archive(self, paths):
+        base, roots = self.selection(paths)
+        return stream_zip(self.entries(base, roots))
+
+    def target(self, name):
+        names = parts(name, writing=True)
+        path = self.cfg.destination
+        for index, segment in enumerate(names):
+            if not self.cfg.hidden and segment.startswith("."):
+                abort(400, "Hidden uploads are disabled.")
+            path /= segment
+            info = self.check(path, writing=True)
+            if index < len(names) - 1:
+                if info is None:
+                    path.mkdir(exist_ok=True)
+                    info = self.check(path)
+                if not stat.S_ISDIR(info.st_mode):
+                    abort(409, "A file blocks this directory.")
+        return path
+
+    def temporary(self):
+        with tempfile.NamedTemporaryFile(
+            prefix=TEMP, dir=self.cfg.destination, delete=False
+        ) as f:
+            return Path(f.name)
+
+    def publish(self, temp, name):
+        dest = self.target(name)
+        if self.cfg.collision == "overwrite":
+            if dest.is_dir():
+                abort(409, "A directory already has that name.")
+            temp.replace(dest)
+            return dest
+        for n in range(10000):
+            candidate = (
+                dest if not n else dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
+            )
+            if candidate in self.cfg.protected:
+                continue
+            try:
+                if os.name == "nt":
+                    temp.rename(candidate)  # Windows rename refuses an existing file.
+                else:
+                    os.link(temp, candidate)
+                    temp.unlink()
+                return candidate
+            except FileExistsError:
+                if self.cfg.collision == "reject":
+                    abort(409, "A file with this name already exists.")
+        abort(409, "Too many duplicate names.")
+
+
+class Sink:
+    """Non-seekable output for zipfile, drained between source blocks."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, chunk):
+        self.data.extend(chunk)
+        return len(chunk)
+
+    def flush(self):
+        pass
+
+    def drain(self):
+        if self.data:
+            data = bytes(self.data)
+            self.data.clear()
+            yield data
+
+
+def stream_zip(entries):
+    sink = Sink()
+    with ZipFile(
+        sink, "w", compression=ZIP_DEFLATED, compresslevel=1, strict_timestamps=False
+    ) as archive:
+        for path, name, folder in entries:
+            if folder:
+                archive.writestr(name + "/", b"")
+                yield from sink.drain()
+                continue
+            info = ZipInfo.from_file(path, name, strict_timestamps=False)
+            info.compress_type = ZIP_DEFLATED
+            with (
+                path.open("rb") as source,
+                archive.open(info, "w") as dest,
+            ):
+                while chunk := source.read(BLOCK):
+                    dest.write(chunk)
+                    yield from sink.drain()
+            yield from sink.drain()
+    yield from sink.drain()

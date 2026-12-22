@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>httpdir</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <div class="brand" role="img" aria-label="httpdir">http<span>://</span>dir</div>
+    <nav hidden aria-label="Session">
+      <button data-view="files">Files</button>
+      <button data-view="text">Text<span id="unread" hidden aria-label="New messages"></span></button>
+      <button data-view="activity">Transfers<span id="pending" hidden></span></button>
+    </nav>
+    <div class="actions">
+      <button id="online" class="plain" disabled>
+        <span class="dot"></span><span id="count">Connecting</span><i data-icon="down"></i>
+      </button>
+      <button id="invite" hidden aria-label="Connect a device" title="Show QR code and link">
+        <i data-icon="qr"></i><span>Connect</span>
+      </button>
+      <button class="icon" id="theme" aria-label="Toggle theme" title="Toggle theme"></button>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <section id="gate">
+    <h1 id="greeting">Connecting…</h1>
+    <form id="unlock" hidden>
+      <label for="pin">Session PIN</label>
+      <input id="pin" inputmode="numeric" maxlength="12" type="password" required>
+      <button class="primary">Connect</button>
+    </form>
+    <p id="problem" role="alert"></p>
+  </section>
+  <aside id="notice" hidden></aside>
+  <section id="files" hidden>
+    <div class="page-head">
+      <div>
+        <h1 id="file-heading">Shared files</h1>
+        <p id="hint" hidden></p>
+      </div>
+      <div id="drop" hidden>
+        <button class="primary" id="choose"><i data-icon="upload"></i>Upload files</button>
+        <button id="directory"><i data-icon="folder"></i>Upload folder</button>
+        <input hidden type="file" id="fileInput" multiple>
+        <input hidden type="file" id="folderInput" webkitdirectory multiple>
+      </div>
+    </div>
+    <div id="drop-target" hidden>Drop to upload</div>
+    <button id="queue" hidden><i data-icon="activity"></i><span></span><i data-icon="next"></i></button>
+    <div id="browser" hidden>
+      <div class="tools">
+        <label class="search"><i data-icon="search"></i><input type="search" placeholder="Search this folder" id="search" aria-label="Search this folder"></label>
+        <label class="sort"><i data-icon="sort"></i><span id="sort-label">Name A–Z</span><i data-icon="down"></i>
+          <select aria-label="Sort files" id="sort">
+            <option value="name">Name A–Z</option><option value="-name">Name Z–A</option>
+            <option value="-modified">Newest first</option><option value="modified">Oldest first</option>
+            <option value="-size">Largest first</option><option value="size">Smallest first</option>
+          </select>
+        </label>
+        <button id="zip"><i data-icon="download"></i><span>Download ZIP</span></button>
+      </div>
+      <div id="crumbs" hidden aria-label="Folder path"></div>
+      <div id="selection" hidden><span></span><button id="clear" class="plain">Clear selection</button></div>
+      <div class="row labels">
+        <input id="all" type="checkbox" aria-label="Select visible files">
+        <span>Name <span id="total"></span></span><span>Size</span><span>Modified</span>
+      </div>
+      <div id="rows"></div>
+    </div>
+  </section>
+  <section id="text" hidden>
+    <div class="page-head">
+      <div><h1>Shared text</h1><p>Everyone in this session can read and copy messages.</p></div>
+    </div>
+    <form id="composer">
+      <textarea id="message" rows="4" maxlength="65536" placeholder="Type or paste text here…" aria-label="Message" required></textarea>
+      <div class="end">
+        <span id="characters"></span>
+        <span id="shortcut">Ctrl + Enter</span>
+        <button id="send" class="primary" disabled>Send<i data-icon="send"></i></button>
+      </div>
+    </form>
+    <h2>Messages</h2>
+    <div id="notes"></div>
+  </section>
+  <section id="activity" hidden>
+    <div class="page-head"><div><h1>Transfers</h1><p id="scope"></p></div></div>
+    <div id="jobs"></div>
+    <div id="incoming"></div>
+    <h2>History</h2>
+    <div id="history"></div>
+  </section>
+</main>
+<dialog id="preview" aria-labelledby="preview-name">
+  <div class="dialog-head">
+    <strong id="preview-name"></strong>
+    <a class="icon" aria-label="Download" title="Download" download><i data-icon="download"></i></a>
+    <button class="icon" aria-label="Close" data-close><i data-icon="close"></i></button>
+  </div>
+  <div id="media"></div>
+</dialog>
+<dialog id="devices" aria-labelledby="devices-heading">
+  <div class="dialog-head">
+    <strong id="devices-heading">Session devices</strong>
+    <button class="icon" aria-label="Close" data-close><i data-icon="close"></i></button>
+  </div>
+  <div id="peers"></div>
+</dialog>
+<dialog id="share" aria-labelledby="share-heading">
+  <div class="dialog-head">
+    <strong id="share-heading">Connect a device</strong>
+    <button class="icon" aria-label="Close" data-close><i data-icon="close"></i></button>
+  </div>
+  <div class="invite-body">
+    <p>Scan this code on the same network.</p>
+    <img id="qr" alt="Session QR code">
+    <select id="network" aria-label="Network address"></select>
+    <p id="link"></p>
+    <button id="copy-link"><i data-icon="copy"></i>Copy link</button>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,174 @@
+import argparse
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+MIB = 1024**2
+CHUNK = 4 * MIB
+
+
+@dataclass
+class Config:
+    source: Path
+    destination: Path
+    bind: str = "0.0.0.0"
+    port: int = 8000
+    pin: str | None = None
+    read_only: bool = False
+    upload_only: bool = False
+    text_only: bool = False
+    hidden: bool = False
+    no_qr: bool = False
+    once: bool = False
+    timeout: int = 0
+    collision: str = "rename"
+    max_size: int = 0
+    https: bool = False
+    cert: Path | None = None
+    key: Path | None = None
+    messages: Path | None = None
+    open: bool = False
+    protected: set[Path] = field(default_factory=set)
+
+    @property
+    def uploads(self):
+        return not (self.read_only or self.text_only)
+
+    @property
+    def downloads(self):
+        return not (self.upload_only or self.text_only)
+
+
+def size(value):
+    match = re.fullmatch(r"([0-9]+)\s*(?:([kmgt])(?:i?b)?|b)?", value.lower())
+    if not match:
+        raise argparse.ArgumentTypeError("use bytes or a size like 500M, 2GB")
+    result = int(match[1]) * 1024 ** " kmgt".index(match[2] or " ")
+    if result > 2**53 - 1:
+        raise argparse.ArgumentTypeError("size exceeds browser file size limits")
+    return result
+
+
+def duration(value):
+    match = re.fullmatch(r"(\d+)([smhd]?)", value.lower())
+    if not match:
+        raise argparse.ArgumentTypeError("use seconds or a duration like 15m, 1h")
+    return int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
+
+
+def parse(argv=None):
+    p = argparse.ArgumentParser(
+        prog="httpdir",
+        description="Share with browsers on your LAN.",
+        allow_abbrev=False,
+    )
+    p.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        help="directory or single file (default: current directory)",
+    )
+    p.add_argument(
+        "-s", "--source", type=Path, help="alternative to the positional path"
+    )
+    p.add_argument(
+        "-d",
+        "--destination",
+        type=Path,
+        help="upload directory (default: Received under source or beside file)",
+    )
+    p.add_argument(
+        "-p",
+        "--port",
+        type=int,
+        default=8000,
+        help="default 8000, 0 chooses a free port",
+    )
+    p.add_argument(
+        "-b",
+        "--bind",
+        default="0.0.0.0",
+        help="IPv4 address or hostname (default: all IPv4 interfaces)",
+    )
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--read-only", action="store_true", help="downloads only")
+    modes.add_argument(
+        "--upload-only",
+        action="store_true",
+        help="receive files without sharing a listing",
+    )
+    modes.add_argument(
+        "--text-only", action="store_true", help="disable file transfers"
+    )
+    p.add_argument("--pin", help="require a 4 to 12 digit PIN")
+    p.add_argument("--no-qr", action="store_true", help="omit terminal QR code")
+    p.add_argument(
+        "--hidden", action="store_true", help="include hidden files and directories"
+    )
+    p.add_argument(
+        "--max-size",
+        type=size,
+        default=0,
+        help="upload limit per file, e.g. 500M (default unlimited)",
+    )
+    p.add_argument(
+        "--collision",
+        choices=["rename", "reject", "overwrite"],
+        default="rename",
+        help="duplicate uploads (default rename)",
+    )
+    p.add_argument(
+        "--timeout", type=duration, default=0, help="stop after inactivity, e.g. 15m"
+    )
+    p.add_argument(
+        "--once", action="store_true", help="stop after first successful transfer"
+    )
+    p.add_argument("--open", action="store_true", help="open the host dashboard")
+    p.add_argument(
+        "--messages",
+        type=Path,
+        help="persist last 100 text messages in a dedicated JSON file",
+    )
+    p.add_argument(
+        "--https",
+        action="store_true",
+        help="generate a temporary self-signed certificate",
+    )
+    p.add_argument("--cert", type=Path, help="PEM certificate chain (enables HTTPS)")
+    p.add_argument("--key", type=Path, help="PEM private key for --cert")
+    args = p.parse_args(argv)
+    if args.path and args.source:
+        p.error("choose a path or --source")
+    if bool(args.cert) != bool(args.key):
+        p.error("supply both --cert and --key")
+    if args.pin is not None and not re.fullmatch("[0-9]{4,12}", args.pin):
+        p.error("PIN must be 4 to 12 digits")
+    if not 0 <= args.port <= 65535:
+        p.error("port must be between 0 and 65535")
+    if not args.bind.strip() or args.bind != args.bind.strip():
+        p.error("provide an IPv4 address or hostname")
+    if args.messages and (args.read_only or args.upload_only):
+        p.error("--messages requires text sharing")
+    args.source = (args.source or args.path or Path.cwd()).expanduser().resolve()
+    del args.path
+    root = args.source.parent if args.source.is_file() else args.source
+    args.destination = (args.destination or root / "Received").expanduser().resolve()
+    cfg = Config(**vars(args))
+    if cfg.downloads and not (cfg.source.is_dir() or cfg.source.is_file()):
+        p.error("source must be a file or directory")
+    if cfg.uploads and cfg.destination.exists() and not cfg.destination.is_dir():
+        p.error("destination must be a directory")
+    for name in ("cert", "key", "messages"):
+        path = getattr(cfg, name)
+        if path:
+            path = path.expanduser().resolve()
+            if path in cfg.protected or path == cfg.source or path == cfg.destination:
+                p.error(f"conflicting path for --{name}")
+            if name != "messages" and not path.is_file():
+                p.error(f"missing --{name} file")
+            if name == "messages" and path.exists() and not path.is_file():
+                p.error("--messages requires a file path")
+            setattr(cfg, name, path)
+            cfg.protected.add(path)
+    cfg.https = cfg.https or bool(cfg.cert)
+    return cfg

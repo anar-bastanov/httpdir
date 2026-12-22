@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "httpdir"
+version = "1.0.0"
+description = "An http.server alternative with uploads, folder downloads and text sharing."
+authors = [{name = "Anar Bastanov"}]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["file-sharing", "file-transfer", "http-server", "lan", "qr-code"]
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "flask>=3.1,<4",
+    "cheroot>=11,<12",
+    "segno>=1.6,<2",
+    "cryptography>=45",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+dev = ["pytest>=8", "build", "setuptools>=77", "ruff", "playwright", "colorama", "twine"]
+
+[project.urls]
+Repository = "https://github.com/anar-bastanov/httpdir"
+Issues = "https://github.com/anar-bastanov/httpdir/issues"
+
+[project.scripts]
+httpdir = "httpdir.cli:main"
+
+[tool.setuptools]
+packages = ["httpdir", "httpdir.web"]
+
+[tool.setuptools.package-data]
+httpdir = ["web/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+cache_dir = "build/pytest-cache"

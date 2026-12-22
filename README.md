@@ -1,0 +1,72 @@
+# httpdir
+
+Like `python -m http.server`, but you can send files back, download whole folders as a ZIP and share text.
+
+Run it in the directory you want to share and scan the QR code with your phone. All you need on the other end is a browser.
+
+## Requirements
+
+* Python 3.11 or newer on the host
+* Both devices on the same network
+
+## Installation
+
+```bash
+python -m pip install httpdir
+```
+
+You can also download `httpdir.pyz` from [Releases](https://github.com/anar-bastanov/httpdir/releases/latest) and run it with `python httpdir.pyz` without installing anything else for HTTP.
+
+## Usage
+
+```bash
+python -m httpdir
+```
+
+Or simply run `httpdir`. Use `--open` to open the host page on your computer. Keep the **Host only** link private.
+
+* **Files** lets you upload multiple files, preview them and download selected files and folders as a ZIP.
+* **Text** lets you send links and snippets in either direction.
+* **Transfers** shows the transfer history and lets you pause, resume or cancel uploads. Keep the tab open to resume.
+
+By default, httpdir shares the current directory on port 8000 and saves uploads to `Received` inside it. Anyone in the session can download those files. Use `-d` to put incoming files elsewhere.
+
+> [!WARNING]
+> HTTP traffic is unencrypted. Use a trusted network and share only what you intend to make available.
+
+## Examples
+
+```bash
+# Share one file and stop after it is downloaded
+httpdir report.pdf --read-only --once
+
+# Share one directory and receive files in another
+httpdir ./shared -d ./inbox -p 9000
+
+# Receive files without sharing any
+httpdir --upload-only -d ./photos --max-size 500M
+
+# Exchange text and stop after 15 minutes of inactivity
+httpdir --text-only --open --timeout 15m
+
+# List all options
+httpdir --help
+```
+
+Press `Ctrl+C` to stop the server.
+
+## Development
+
+Run these commands from the repository root in a virtual environment.
+
+```bash
+python -m pip install -e ".[test]"
+python -m pytest -q
+```
+
+See [CONTRIBUTING.md](https://github.com/anar-bastanov/httpdir/blob/main/CONTRIBUTING.md) for browser tests and pull requests.
+
+## License
+
+Copyright &copy; 2026 Anar Bastanov <br>
+Licensed under the [MIT License](https://github.com/anar-bastanov/httpdir/blob/main/LICENSE).

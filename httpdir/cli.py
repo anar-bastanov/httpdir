@@ -1,0 +1,194 @@
+import ipaddress
+import socket
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import segno
+from cheroot.ssl.builtin import BuiltinSSLAdapter
+from cheroot.wsgi import Server
+
+from .app import create_app
+from .config import CHUNK, parse
+
+
+def addresses(bind):
+    if bind != "0.0.0.0":
+        return [bind]
+    candidates = []
+    try:
+        # Route lookup only. No datagrams are sent.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 80))
+            candidates.append(probe.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        candidates.extend(socket.gethostbyname_ex(socket.gethostname())[2])
+    except OSError:
+        pass
+    return list(
+        dict.fromkeys(ip for ip in candidates if not ip.startswith("127."))
+    ) or ["127.0.0.1"]
+
+
+def tls_adapter(cfg, ips):
+    if cfg.cert:
+        return BuiltinSSLAdapter(str(cfg.cert), str(cfg.key))
+    try:
+        from cryptography import x509
+    except ImportError as e:
+        raise RuntimeError(
+            "Install cryptography for --https or use --cert and --key."
+        ) from e
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "httpdir")])
+    now = datetime.now(UTC)
+    names = [
+        x509.DNSName("localhost"),
+        *(x509.IPAddress(ipaddress.ip_address(ip)) for ip in set(ips)),
+    ]
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=2))
+        .add_extension(x509.SubjectAlternativeName(names), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    print(
+        "Self-signed certificate. Verify its SHA-256 fingerprint on the other device:"
+    )
+    print(cert.fingerprint(hashes.SHA256()).hex(":"))
+    with tempfile.TemporaryDirectory() as folder:
+        pub = Path(folder) / "cert.pem"
+        private = Path(folder) / "key.pem"
+        pub.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        private.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        return BuiltinSSLAdapter(str(pub), str(private))
+
+
+@contextmanager
+def message_lock(path):
+    """Lock a stable sidecar since each save replaces the message file."""
+    if path is None:
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sidecar = path.with_name(".httpdir-" + path.name + ".lock")
+    with sidecar.open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimeError(
+                f"Cannot lock {path}. Choose a separate --messages file for each server."
+            ) from error
+        yield
+
+
+def run(cfg):
+    cfg.bind = socket.gethostbyname(cfg.bind)
+    ips = addresses(cfg.bind)
+    local = "127.0.0.1" if cfg.bind == "0.0.0.0" else cfg.bind
+    app = create_app(cfg)
+    session = app.extensions["httpdir"]
+    server = Server(
+        (cfg.bind, cfg.port), app, numthreads=16, timeout=60, accepted_queue_size=64
+    )
+    server.max_request_header_size = 32768
+    server.max_request_body_size = CHUNK
+    if cfg.https:
+        server.ssl_adapter = tls_adapter(cfg, [*ips, local])
+    try:
+        server.prepare()
+    except OSError as error:
+        if server.socket:
+            server.socket.close()
+        raise RuntimeError(
+            f"Cannot listen on {cfg.bind}:{cfg.port}. Check --bind or use --port 0 for a free port. ({error})"
+        ) from error
+    worker = threading.Thread(target=server.serve, daemon=True)
+    worker.start()
+    try:
+        port = server.bind_addr[1]
+        scheme = "https" if cfg.https else "http"
+        urls = [f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in ips]
+        session.urls = urls
+        admin = f"{scheme}://{local}:{port}/host/{session.admin}"
+        print("\n  httpdir  /  Press Ctrl+C to stop\n")
+        if cfg.downloads:
+            print("  Sharing   ", cfg.source)
+        if cfg.uploads:
+            print("  Receiving ", cfg.destination)
+        if not cfg.https:
+            print("  HTTP is unencrypted. Use only on a trusted network.")
+        if cfg.collision == "overwrite" and cfg.uploads:
+            print("  Warning: uploads can replace existing files in the destination.")
+        print("\n  Host only ", admin)
+        for url in urls:
+            print("  Share     ", url)
+        if not cfg.no_qr:
+            print()
+            qr = segno.make_qr(urls[0], error="m")
+            try:
+                qr.terminal(compact=True)
+            except UnicodeEncodeError:
+                qr.terminal()
+        print("  Ready. Keep the host link private.", flush=True)
+        if cfg.open:
+            webbrowser.open(admin)
+        count = 0
+        while worker.is_alive():
+            worker.join(0.4)
+            if session.sweep():
+                break
+            with session.lock:
+                active = sum(
+                    time.monotonic() - d.seen < 20 for d in session.devices.values()
+                )
+            if count != active:
+                count = active
+                print(f"  Active browsers: {active}", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+        worker.join(3)
+        session.sweep(shutdown=True)
+        print("\n  httpdir stopped.")
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        cfg = parse(argv)
+        with message_lock(cfg.messages):
+            run(cfg)
+    except (OSError, ValueError, RuntimeError) as e:
+        raise SystemExit(f"httpdir: {e}") from None
