@@ -28,6 +28,7 @@ class Config:
     key: Path | None = None
     messages: Path | None = None
     open: bool = False
+    log_level: str = "info"
     protected: set[Path] = field(default_factory=set)
 
     @property
@@ -124,6 +125,21 @@ def parse(argv=None):
         "--once", action="store_true", help="stop after first successful transfer"
     )
     p.add_argument("--open", action="store_true", help="open the host dashboard")
+    logs = p.add_mutually_exclusive_group()
+    logs.add_argument(
+        "--log-level",
+        choices=["quiet", "error", "info", "debug"],
+        default="info",
+        help="console activity (default: info, debug includes background requests)",
+    )
+    logs.add_argument(
+        "-q",
+        "--quiet",
+        dest="log_level",
+        action="store_const",
+        const="quiet",
+        help="hide activity logs",
+    )
     p.add_argument(
         "--messages",
         type=Path,

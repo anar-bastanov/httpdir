@@ -189,6 +189,7 @@ class Session:
                 abort(409, "Upload already completed.")
             item.path.unlink(missing_ok=True)
             self.uploads.pop(key, None)
+            return item.name
 
     def sweep(self, shutdown=False):
         with self.lock:

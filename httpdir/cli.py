@@ -19,6 +19,15 @@ from cheroot.wsgi import Server
 from .app import create_app
 from .config import CHUNK, parse
 
+log = logging.getLogger("httpdir")
+
+
+class HTTPServer(Server):
+    def error_log(self, msg="", level=logging.INFO, traceback=False):
+        log.log(
+            level, "%s", msg, exc_info=traceback and log.isEnabledFor(logging.DEBUG)
+        )
+
 
 def addresses(bind):
     if bind != "0.0.0.0":
@@ -62,9 +71,7 @@ class TLSConnection(HTTPConnection):
                 self.socket.settimeout(self.server.timeout)
                 self.ssl_env = self.server.ssl_adapter.get_environ(self.socket)
             except OSError as error:
-                logging.getLogger("httpdir").debug(
-                    "%s TLS handshake ended: %s", self.remote_addr, error
-                )
+                log.debug("%s TLS handshake ended: %s", self.remote_addr, error)
                 return False
         return super().communicate()
 
@@ -149,7 +156,7 @@ def run(cfg):
     local = "127.0.0.1" if cfg.bind == "0.0.0.0" else cfg.bind
     app = create_app(cfg)
     session = app.extensions["httpdir"]
-    server = Server(
+    server = HTTPServer(
         (cfg.bind, cfg.port), app, numthreads=16, timeout=60, accepted_queue_size=64
     )
     server.max_request_header_size = 32768
@@ -206,7 +213,7 @@ def run(cfg):
                 )
             if count != active:
                 count = active
-                print(f"  Active browsers: {active}", flush=True)
+                log.info("Active browsers: %d", active)
     except KeyboardInterrupt:
         pass
     finally:
@@ -221,6 +228,13 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         cfg = parse(argv)
+        logging.basicConfig(
+            level=logging.CRITICAL + 1
+            if cfg.log_level == "quiet"
+            else cfg.log_level.upper(),
+            format="%(asctime)s  %(message)s",
+            datefmt="%H:%M:%S",
+        )
         with message_lock(cfg.messages):
             run(cfg)
     except (OSError, ValueError, RuntimeError) as e:

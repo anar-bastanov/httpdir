@@ -1,4 +1,5 @@
 import io
+import logging
 import stat
 import time
 from functools import lru_cache
@@ -11,6 +12,19 @@ from werkzeug.exceptions import HTTPException
 
 from .config import CHUNK, MIB
 from .session import Device, Session, now, token
+
+log = logging.getLogger("httpdir")
+
+
+def label(path):
+    # Quote control characters and bound the space a client can use per line.
+    return repr(path if len(path) <= 200 else path[:99] + "…" + path[-99:])
+
+
+class ShareApp(Flask):
+    def log_exception(self, exc_info):
+        # Flask's default error log would include the secret session URL.
+        log.error("Unhandled %s in %s", exc_info[0].__name__, request.endpoint)
 
 
 @lru_cache
@@ -84,7 +98,7 @@ def device_name():
 
 
 def create_app(cfg):
-    app = Flask(__name__, static_folder=None)
+    app = ShareApp(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = CHUNK
     state = Session(cfg)
     app.extensions["httpdir"] = state
@@ -156,12 +170,29 @@ def create_app(cfg):
         )
         return response
 
+    @app.after_request
+    def log_request(response):
+        action = g.get("activity")
+        level = logging.INFO if action else logging.DEBUG
+        if response.status_code >= 400:
+            level = logging.ERROR
+        # Never print raw URLs, cookies, message bodies or PINs, even in debug.
+        log.log(
+            level,
+            "%s  %d %s  %s",
+            request.remote_addr,
+            response.status_code,
+            request.method,
+            action or request.endpoint or "unknown route",
+        )
+        return response
+
     def register(response, host=False):
         key = token()
+        name = "Host" if host else device_name()
+        g.activity = f"Connected ({name})"
         with state.lock:
-            state.devices[key] = Device(
-                request.remote_addr, "Host" if host else device_name(), host
-            )
+            state.devices[key] = Device(request.remote_addr, name, host)
             state.touch()
         response.set_cookie(
             cookie, key, path=prefix, httponly=True, secure=cfg.https, samesite="Strict"
@@ -270,6 +301,7 @@ def create_app(cfg):
         with state.lock:
             if isinstance(data.get("unblock"), str):
                 state.blocked.discard(data["unblock"])
+                g.activity = "Unblock " + label(data["unblock"])
             else:
                 target = next(
                     (d for d in state.devices.values() if d.id == data.get("id")), None
@@ -277,6 +309,7 @@ def create_app(cfg):
                 if not target or target.host:
                     abort(400)
                 state.blocked.add(target.ip)
+                g.activity = "Block " + target.ip
                 state.devices = {
                     k: d
                     for k, d in state.devices.items()
@@ -291,6 +324,7 @@ def create_app(cfg):
         data = body()
         with state.lock:
             if "remove" in data:
+                g.activity = "Remove message"
                 state.update_notes(
                     [
                         n
@@ -313,6 +347,7 @@ def create_app(cfg):
                 }
                 state.update_notes([note, *state.notes[:99]])
                 state.done(g.device, "Text", "Message", len(text))
+                g.activity = f"Send text ({len(text)} characters)"
         return {"ok": True}
 
     @app.get(prefix + "list")
@@ -321,6 +356,7 @@ def create_app(cfg):
             abort(403)
         if request.args.get("user"):
             state.touch()
+            g.activity = "List " + label(request.args.get("path") or "/")
         return jsonify(store.listing(request.args.get("path", "")))
 
     def tracked(response, name, complete=True):
@@ -368,10 +404,13 @@ def create_app(cfg):
     def download():
         if not cfg.downloads:
             abort(403)
-        path, info = store.lookup(request.args.get("path"))
+        relative = request.args.get("path")
+        preview = request.args.get("preview")
+        if relative:
+            g.activity = ("Preview " if preview else "Download ") + label(relative)
+        path, info = store.lookup(relative)
         if not stat.S_ISREG(info.st_mode):
             abort(404)
-        preview = request.args.get("preview")
         mime = (
             PREVIEWS.get(path.suffix.lower()[1:])
             if preview
@@ -413,13 +452,19 @@ def create_app(cfg):
                 abort(404)
             if request.method == "GET":
                 del state.tickets[key]
-        response = Response(store.archive(ticket[2]), mimetype="application/zip")
+        paths = ticket[2]
+        g.activity = "Download ZIP " + ", ".join(label(p or "/") for p in paths[:3])
+        if len(paths) > 3:
+            g.activity += f" and {len(paths) - 3} more"
+        response = Response(store.archive(paths), mimetype="application/zip")
         response.headers["Content-Disposition"] = 'attachment; filename="httpdir.zip"'
         return tracked(response, "httpdir.zip")
 
     @app.post(prefix + "uploads")
     def begin():
         data = body()
+        if isinstance(data.get("name"), str):
+            g.activity = "Start upload " + label(data["name"])
         return {"id": state.begin(g.device, data.get("name"), data.get("size"))}
 
     @app.route(prefix + "uploads/<key>", methods=["PUT", "GET", "DELETE"])
@@ -427,7 +472,7 @@ def create_app(cfg):
         if not cfg.uploads:
             abort(403)
         if request.method == "DELETE":
-            state.cancel(g.device, key)
+            g.activity = "Cancel upload " + label(state.cancel(g.device, key))
             return {"ok": True}
         if request.method == "PUT":
             offset = request.args.get("offset", type=int)
@@ -436,9 +481,14 @@ def create_app(cfg):
             with state.lock:
                 state.busy += 1
             try:
-                return state.append(
+                result = state.append(
                     g.device, key, offset, request.get_data(cache=False)
                 )
+                if result["saved"]:
+                    g.activity = (
+                        f"Saved {label(result['saved'])} ({result['offset']} bytes)"
+                    )
+                return result
             finally:
                 with state.lock:
                     state.busy -= 1

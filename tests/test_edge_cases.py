@@ -1,3 +1,4 @@
+import logging
 import socket
 import ssl
 import subprocess
@@ -33,6 +34,8 @@ from .test_server import Browser
         ["--max-size", "-1"],
         ["--pin", "x123"],
         ["--pin", "123"],
+        ["--log-level", "loud"],
+        ["--quiet", "--log-level", "debug"],
         ["--cert", "cert.pem"],
         ["--collision", "destroy"],
         ["--upload-only", "--read-only"],
@@ -188,6 +191,42 @@ def test_interrupted_download_releases_once(shared_dir):
     with b.request("file?path=big") as retry:
         assert retry.data == b"a" * 102400
     assert a.session.stop_at and not a.session.streaming
+
+
+def test_activity_logs(shared_dir, caplog):
+    app = create_app(Config(shared_dir, shared_dir, pin="729104"))
+    caplog.set_level(logging.INFO, logger="httpdir")
+    user = Browser(app)
+    user.request("status")
+    user.request("list")
+    assert len(caplog.records) == 1
+    assert "127.0.0.1  200 POST  Connected" in caplog.text
+    key = user.start("file.txt", 1)
+    user.put(key, b"x")
+    assert user.request("file?path=file.txt").data == b"x"
+    user.zip(["file.txt"])
+    user.post("notes", text="private text")
+    assert "Saved 'file.txt'" in caplog.text
+    assert "Download 'file.txt'" in caplog.text
+    assert "Download ZIP 'file.txt'" in caplog.text
+    assert "Send text" in caplog.text
+    caplog.set_level(logging.DEBUG, logger="httpdir")
+    user.request("status?notes=private_query")
+    user.request("file?path=%1B%5B2J%0A")
+    user.request("nonexistent/secret")
+    assert "GET  status" in caplog.text
+    assert "404 GET" in caplog.text
+    for secret in (
+        user.session.share,
+        key,
+        "private text",
+        "729104",
+        "private_query",
+        "secret",
+        "\x1b",
+    ):
+        assert secret not in caplog.text
+    assert all("\n" not in record.getMessage() for record in caplog.records)
 
 
 def test_https_with_idle_connection_and_rejected_certificate(shared_dir):

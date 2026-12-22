@@ -53,7 +53,7 @@ httpdir --text-only --open --timeout 15m
 httpdir --help
 ```
 
-Press `Ctrl+C` to stop the server.
+The terminal shows connections, transfers and errors. Use `--log-level error` for errors only, `--log-level debug` for every request or `-q` to hide activity. Press `Ctrl+C` to stop the server.
 
 ## Development
 
