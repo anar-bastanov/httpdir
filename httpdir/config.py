@@ -221,8 +221,14 @@ def parse(argv=None):
     del args.path
 
     root = args.source.parent if args.source.is_file() else args.source
-    destination = args.destination or root / "Received"
-    args.destination = destination.expanduser().resolve()
+    if args.destination is not None:
+        args.destination = args.destination.expanduser().resolve()
+    else:
+        args.destination = root / "Received"
+        if not (args.read_only or args.text_only) and (
+            args.destination.resolve() != args.destination
+        ):
+            parser.error("Received is a link. Set --destination explicitly.")
 
     cfg = Config(**vars(args))
     if cfg.downloads and not (cfg.source.is_dir() or cfg.source.is_file()):

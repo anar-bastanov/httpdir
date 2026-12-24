@@ -160,21 +160,85 @@ def test_invalid(user, rel):
     assert user.post("archives", paths=[rel]).status_code in (400, 404)
 
 
-def test_links(user, shared_dir):
-    (shared_dir / "real").mkdir()
-    link = shared_dir / "link"
+def link_directory(link, target):
     try:
-        link.symlink_to(shared_dir / "real", target_is_directory=True)
+        link.symlink_to(target, target_is_directory=True)
     except OSError:
         if __import__("os").name != "nt":
             raise
         import _winapi
 
-        _winapi.CreateJunction(str(shared_dir / "real"), str(link))
+        _winapi.CreateJunction(str(target), str(link))
+
+
+def test_links(user, shared_dir):
+    (shared_dir / "real").mkdir()
+    link_directory(shared_dir / "link", shared_dir / "real")
     assert user.post("uploads", name="link/x", size=1).status_code == 404
     assert user.request("list?path=link").status_code == 404
 
     assert user.zip([""]) == {"real/": b""}
+
+
+def test_explicit_links_and_nested_links(shared_dir):
+    source = shared_dir / "photos"
+    inbox = shared_dir / "inbox"
+    source.mkdir()
+    inbox.mkdir()
+    (source / "photo").write_bytes(b"ok")
+    (inbox / "private").write_bytes(b"secret")
+    link_directory(shared_dir / "alias", source)
+    link_directory(source / "Received", inbox)
+
+    alias = str(shared_dir / "alias")
+    with pytest.raises(SystemExit):
+        parse([alias])
+    cfg = parse([alias, "-d", str(source / "Received"), "--hidden"])
+    assert cfg.source == source and cfg.destination == inbox
+    user = Browser(create_app(cfg))
+    assert user.zip([""]) == {"photo": b"ok"}
+    assert user.request("file?path=Received/private").status_code == 404
+    assert user.post("archives", paths=["Received"]).status_code == 404
+    assert user.put(user.start("incoming", 1), b"x").status_code == 200
+    assert (inbox / "incoming").read_bytes() == b"x"
+
+
+def test_replaced_share_root(shared_dir):
+    source = shared_dir / "share"
+    source.mkdir()
+    user = Browser(create_app(parse([str(source)])))
+    source.rmdir()
+    link_directory(source, shared_dir)
+    (shared_dir / "private").write_bytes(b"secret")
+
+    assert user.request("list").status_code == 404
+    assert user.request("file?path=private").status_code == 404
+    assert user.post("archives", paths=[""]).status_code == 404
+    assert user.post("uploads", name="file", size=1).status_code == 409
+
+
+def test_file_symlink(shared_dir):
+    source = shared_dir / "share"
+    source.mkdir()
+    original = shared_dir / "original.txt"
+    original.write_bytes(b"original")
+    link = source / "link.txt"
+    try:
+        link.symlink_to(original)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating file symlinks requires Windows privileges")
+
+    flags = [str(source), "-d", str(source), "--collision", "overwrite"]
+    user = Browser(create_app(parse(flags)))
+    assert user.request("list").json == []
+    assert user.request("file?path=link.txt&preview=1").status_code == 404
+    assert user.zip([""]) == {}
+    assert user.post("uploads", name="link.txt", size=1).status_code == 404
+
+    explicit = Browser(create_app(parse([str(link), "--read-only"])))
+    assert explicit.zip([""]) == {"original.txt": b"original"}
 
 
 def test_single_and_modes(shared_dir):

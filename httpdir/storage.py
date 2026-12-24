@@ -85,6 +85,12 @@ class Storage:
 
     def lookup(self, rel):
         path = self.root
+        try:
+            if path.resolve(strict=True) != path:
+                raise NotFound()
+        except (OSError, RuntimeError):
+            raise NotFound() from None
+
         if rel == "":
             return path, path.stat()
 
