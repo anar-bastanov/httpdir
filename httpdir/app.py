@@ -145,6 +145,17 @@ def create_app(cfg):
     @app.before_request
     def authorize():
         if not request.endpoint:
+            if request.method in ("GET", "HEAD"):
+                if request.path == prefix.rstrip("/"):
+                    return redirect(prefix, code=308)
+                if request.accept_mimetypes.best == "text/html":
+                    return Response(
+                        "httpdir received your request, but this link is "
+                        "invalid or expired. Scan the current QR code or "
+                        "open the complete Share link from the terminal.",
+                        status=404,
+                        mimetype="text/plain",
+                    )
             abort(404)
 
         if request.method not in ("HEAD", "GET", "OPTIONS"):
