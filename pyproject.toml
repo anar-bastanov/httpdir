@@ -5,13 +5,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "httpdir"
 version = "1.1.0"
-description = "An http.server alternative with uploads, folder downloads and text sharing."
+description = "An http.server alternative with uploads, selective ZIP downloads and text sharing."
 authors = [{name = "Anar Bastanov"}]
 license = "MIT"
 license-files = ["LICENSE"]
 keywords = ["file-sharing", "file-transfer", "http-server", "lan", "qr-code"]
 readme = "README.md"
 requires-python = ">=3.11"
+classifiers = [
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Utilities",
+]
 dependencies = [
     "flask>=3.1,<4",
     "cheroot>=11,<12",
@@ -27,6 +34,7 @@ dev = ["pytest>=8", "build", "setuptools>=77", "ruff", "playwright", "colorama",
 [project.urls]
 Repository = "https://github.com/anar-bastanov/httpdir"
 Issues = "https://github.com/anar-bastanov/httpdir/issues"
+Releases = "https://github.com/anar-bastanov/httpdir/releases"
 
 [project.scripts]
 httpdir = "httpdir.cli:main"

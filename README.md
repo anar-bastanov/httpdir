@@ -1,8 +1,8 @@
 # httpdir
 
-Like `python -m http.server`, but you can send files back, download whole folders as a ZIP and share text.
+Like `python -m http.server`, but you can send files back, download selected files and folders as a ZIP, and share text.
 
-Run it in the directory you want to share and scan the QR code with your phone. All you need on the other end is a browser.
+Share a file or directory on your local network. All you need on the other end is a browser.
 
 ## Requirements
 
@@ -11,58 +11,59 @@ Run it in the directory you want to share and scan the QR code with your phone. 
 
 ## Installation
 
+Install from [PyPI](https://pypi.org/project/httpdir/) with `pip`.
+
 ```bash
 python -m pip install httpdir
 ```
 
-You can also download `httpdir.pyz` from [Releases](https://github.com/anar-bastanov/httpdir/releases/latest) and run it with `python httpdir.pyz` without installing anything else for HTTP.
+For an isolated installation, use `pipx install httpdir` instead.
+
+To skip installation, download `httpdir.pyz` from [Releases](https://github.com/anar-bastanov/httpdir/releases/latest).
 
 ## Usage
+
+From the directory you want to share, run
 
 ```bash
 python -m httpdir
 ```
 
-Or simply run `httpdir`. Use `--open` to open the host page on your computer. Keep the **Host only** link private.
+If you installed with `pipx`, use `httpdir` instead of `python -m httpdir`. For the portable version, use `python httpdir.pyz`.
 
-If you have several network adapters, use **Connect** on the host page to switch QR codes. You can also run `httpdir --qr 192.168.1.5` with your own IP or `httpdir --qr all` to print every code.
+On the other device, scan the QR code or open the **Share** link. Press `Ctrl+C` on the host to stop the server.
 
-* **Files** lets you upload multiple files, preview them and download selected files and folders as a ZIP.
-* **Text** lets you send links and snippets in either direction. Turn off **Wrap lines** to scroll through long commands horizontally.
-* **Transfers** shows the transfer history and lets you pause, resume or cancel uploads. Keep the tab open to resume.
+* **Files** — Preview files, upload several at once or download a selection as a ZIP.
+* **Text** — Send links, commands and code snippets in either direction.
+* **Transfers** — Pause, resume or cancel uploads while the tab stays open.
 
-By default, httpdir shares the current directory on port 8000 and creates `Received` inside it when the first upload finishes. Anyone in the session can download those files. Use `-d` to put incoming files elsewhere.
+Uploads go to `Received` inside the shared directory by default. Use `-d` to save them elsewhere.
 
-If two uploads have the same name, httpdir keeps both and adds ` (1)` to the second name. Use `--collision reject` to keep the first file or `--collision overwrite` to keep the last one to finish.
+Use `--open` to manage connected devices and switch QR codes on the host page. Keep the **Host only** link private.
 
-> [!WARNING]
-> HTTP traffic is unencrypted. Use a trusted network and share only what you intend to make available.
+> Anyone on your network with the **Share** link can read shared text and download files in the shared directory, including uploads saved there. Use a trusted network, as HTTP is unencrypted by default.
 
 ## Examples
 
 ```bash
 # Share one file and stop after it is downloaded
-httpdir report.pdf --read-only --once
+python -m httpdir report.pdf --read-only --once
 
 # Share one directory and receive files in another
-httpdir ./shared -d ./inbox -p 9000
+python -m httpdir ./shared -d ./inbox
 
 # Receive files without sharing any
-httpdir --upload-only -d ./photos --max-size 500M
+python -m httpdir --upload-only -d ./photos --max-size 500M
 
 # Exchange text and stop after 15 minutes of inactivity
-httpdir --text-only --open --timeout 15m
-
-# Check the version and list all options
-httpdir --version
-httpdir --help
+python -m httpdir --text-only --open --timeout 15m
 ```
 
-The terminal shows connections, transfers and errors. Use `--log-level error` for errors only, `--log-level debug` for every request or `-q` to hide activity. Press `Ctrl+C` to stop the server.
+See `python -m httpdir --help` for all options.
 
 ## Development
 
-Run these commands from the repository root in a virtual environment.
+Run the server tests from the repository root in a virtual environment.
 
 ```bash
 python -m pip install -e ".[test]"
