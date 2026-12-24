@@ -18,6 +18,7 @@ from cheroot.wsgi import Server
 from . import __version__
 from .app import create_app
 from .config import CHUNK, parse
+from .interfaces import disconnected
 
 log = logging.getLogger("httpdir")
 
@@ -50,17 +51,22 @@ def addresses(bind, qr=None):
 def interfaces():
     """List local IPv4 addresses, preferring the default route."""
     networks = {}
+    preferred = None
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("192.0.2.1", 80))
-            networks[probe.getsockname()[0]] = ""
+            preferred = probe.getsockname()[0]
     except OSError:
         pass
 
     try:
         import ifaddr
 
-        for adapter in ifaddr.get_adapters():
+        adapters = list(ifaddr.get_adapters())
+        down = disconnected(adapters)
+        for adapter in adapters:
+            if adapter.name in down:
+                continue
             if adapter.name.partition(":")[0] in {"lo", "lo0"}:
                 continue
 
@@ -72,6 +78,8 @@ def interfaces():
                     )
     except (ImportError, OSError, ValueError, AssertionError) as error:
         log.debug("Cannot list network adapters: %s", error)
+        if preferred:
+            networks[preferred] = ""
         try:
             for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
                 networks.setdefault(ip, "")
@@ -83,7 +91,9 @@ def interfaces():
         for ip, name in networks.items()
         if not ip.startswith("127.") and ip != "0.0.0.0"
     }
-    ordered = sorted(usable, key=lambda ip: ip.startswith("169.254."))
+    ordered = sorted(
+        usable, key=lambda ip: (ip.startswith("169.254."), ip != preferred)
+    )
     return {ip: usable[ip] for ip in ordered} or {"127.0.0.1": "Loopback"}
 
 

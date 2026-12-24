@@ -327,6 +327,9 @@ def test_network_choices(monkeypatch, capsys):
     adapters = [
         ifaddr.Adapter("lo", "lo", [ifaddr.IP("10.255.255.254", 32, "lo")]),
         ifaddr.Adapter(
+            "offline", "VPN", [ifaddr.IP("192.168.0.20", 24, "VPN")]
+        ),
+        ifaddr.Adapter(
             "eth0",
             "Ethernet",
             [
@@ -340,6 +343,7 @@ def test_network_choices(monkeypatch, capsys):
         ),
     ]
     monkeypatch.setattr(ifaddr, "get_adapters", lambda: adapters)
+    monkeypatch.setattr("httpdir.cli.disconnected", lambda _: {"offline"})
     networks = addresses("0.0.0.0")
     assert list(networks) == ["10.1.2.3", "192.168.1.2", "169.254.1.2"]
     assert networks["10.1.2.3"] == "Wi-Fi"
@@ -358,6 +362,11 @@ def test_network_choices(monkeypatch, capsys):
         assert [call.args[0] for call in qr.call_args_list] == urls[:count]
         assert capsys.readouterr().out.count("QR code for ") == count
         qr.reset_mock()
+
+    probe.__enter__.return_value.getsockname.return_value = ("192.168.0.20", 0)
+    assert "192.168.0.20" not in addresses("0.0.0.0")
+    with pytest.raises(ValueError):
+        addresses("0.0.0.0", "192.168.0.20")
 
 
 def test_qr_host_only(shared_dir):
