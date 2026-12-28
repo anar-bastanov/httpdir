@@ -83,6 +83,8 @@ def test_root_zip_filtered_zip_and_range(user, shared_dir):
     assert user.request(url, headers={"Range": "bytes=50-"}).status_code == 416
     assert user.request(url + "&preview=1").data == b"123456"
     assert user.request("file?path=.hidden").status_code == 404
+    assert user.request("status").json["history"][0]["name"] == "httpdir.zip"
+    assert user.request(url).data == b"123456"
     assert user.request("status").json["history"][0]["name"] == "tést.txt"
 
 

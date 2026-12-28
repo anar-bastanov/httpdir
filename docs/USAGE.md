@@ -338,7 +338,7 @@ You can run several servers in the same directory. Give each a free listening ad
 
 Without `--once` or `--timeout`, the server runs until you stop it. Closing a browser tab leaves the host running.
 
-* `--once` stops after the first completed download, ZIP, upload or sent message across all clients. A ZIP counts as one download. Opening the app, browsing folders, previewing files, reading messages and requesting headers leave the session open.
+* `--once` stops after the first completed download, ZIP, upload or sent message across all clients. A ZIP counts as one download. Browsing, previews, text reads and `HEAD` requests leave the session open. A byte range covering only part of a file doesn't count, even if it reaches the end.
 * `--timeout TIME` stops after inactivity. Use whole seconds or append `s`, `m`, `h` or `d`. For example, `90` and `90s` are equivalent. The default `0` disables the timer. Background browser refreshes don't keep the share alive. An active transfer can finish.
 * Combine them to close the share after one transfer or after a period of inactivity, whichever comes first.
 

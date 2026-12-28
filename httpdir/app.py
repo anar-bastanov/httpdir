@@ -18,10 +18,12 @@ from flask import (
     send_file,
 )
 from werkzeug.exceptions import HTTPException
+from werkzeug.wsgi import ClosingIterator
 
 from . import __version__
 from .config import CHUNK, MIB
 from .session import Device, Session, token
+from .storage import file_chunks
 
 log = logging.getLogger("httpdir")
 
@@ -498,14 +500,19 @@ def create_app(cfg):
         response = send_file(
             path, mimetype=mime, as_attachment=not preview, conditional=True
         )
+        if response.status_code in (200, 206):
+            source = response.response
+            response.response = ClosingIterator(
+                file_chunks(source, response.content_length),
+                getattr(source, "close", None),
+            )
         if preview:
             return response
-        return tracked(
-            response,
-            path.name,
+        complete = (
             response.status_code != 206
-            or response.content_range.stop == info.st_size,
+            or response.content_length == response.content_range.length
         )
+        return tracked(response, path.name, complete)
 
     @app.post(prefix + "archives")
     def archives():

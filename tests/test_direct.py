@@ -13,6 +13,7 @@ import pytest
 
 from httpdir.app import create_app
 from httpdir.config import CHUNK, Config, parse
+from httpdir.storage import BLOCK
 
 from .test_server import Browser
 
@@ -316,6 +317,85 @@ def test_direct_files(shared_dir):
     session.blocked.add("127.0.0.1")
     assert client.get(url).status_code == 403
     assert client.get("/").status_code == 403
+
+
+def test_once_requires_a_complete_download(shared_dir):
+    (shared_dir / "a").write_bytes(b"abc")
+    app = create_app(Config(shared_dir, shared_dir, authless=True, once=True))
+    client = app.test_client()
+    session = app.extensions["httpdir"]
+    etag = client.head("/a").headers["ETag"]
+    assert client.get("/a", headers={"If-None-Match": etag}).status_code == 304
+    for selection, data in (("0-0", b"a"), ("-1", b"c"), ("1-", b"bc")):
+        response = client.get("/a", headers={"Range": "bytes=" + selection})
+        assert response.status_code == 206 and response.data == data
+    assert (
+        not session.history and not session.stop_at and not session.streaming
+    )
+    assert client.get("/a", headers={"Range": "bytes=0-"}).data == b"abc"
+    assert session.stop_at and len(session.history) == 1
+
+
+@pytest.mark.parametrize("archive", [False, True])
+def test_file_changes_during_download(shared_dir, archive):
+    path = shared_dir / "report"
+    original = b"a" * (3 * BLOCK)
+    path.write_bytes(original)
+    app = create_app(Config(shared_dir, shared_dir, authless=True, once=True))
+    client = app.test_client()
+    state = app.extensions["httpdir"]
+    url = "/?zip=report" if archive else "/report"
+
+    with client.get(url, buffered=False) as response:
+        with path.open("r+b") as f:
+            f.truncate(BLOCK)
+        with pytest.raises(OSError, match="truncated"):
+            response.get_data()
+    assert not state.history and not state.streaming and not state.stop_at
+
+    path.write_bytes(original)
+    with client.get(url, buffered=False) as response:
+        with path.open("ab") as f:
+            f.write(b"later")
+        data = response.data
+    if archive:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            data = z.read("report")
+    assert data == original
+    assert state.stop_at and len(state.history) == 1
+
+
+def test_missing_single_file_does_not_produce_empty_zip(shared_dir):
+    file = shared_dir / "report"
+    file.touch()
+    app = create_app(Config(file, shared_dir, authless=True, once=True))
+    file.unlink()
+    assert app.test_client().get("/?zip").status_code == 404
+    assert not app.extensions["httpdir"].stop_at
+
+
+def test_interrupted_overwrite_does_not_claim_once(shared_dir):
+    cfg = Config(
+        shared_dir, shared_dir, authless=True, once=True, collision="overwrite"
+    )
+    app = create_app(cfg)
+    client = app.test_client()
+    report = shared_dir / "report"
+    report.write_bytes(b"original")
+    result = client.put(
+        "/report",
+        data=b"x" * CHUNK,
+        environ_overrides={"CONTENT_LENGTH": str(CHUNK + 1)},
+    )
+    assert result.status_code == 400
+    assert report.read_bytes() == b"original"
+    assert list(shared_dir.iterdir()) == [report]
+    state = app.extensions["httpdir"]
+    assert not state.busy and not state.uploads and not state.history
+    browser = Browser(app)
+    assert browser.put(browser.start("report", 2), b"ok").status_code == 200
+    assert report.read_bytes() == b"ok"
+    assert client.put("/report", data=b"later").status_code == 410
 
 
 def test_direct_single_file(shared_dir):

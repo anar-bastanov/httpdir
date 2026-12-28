@@ -116,7 +116,10 @@ class Storage:
             raise NotFound() from None
 
         if rel == "":
-            return path, path.stat()
+            info = path.stat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotFound()
+            return path, info
 
         names = parts(rel)
         if self.single and names != [self.cfg.source.name]:
@@ -167,6 +170,8 @@ class Storage:
 
         chosen = set()
         for rel in paths:
+            if self.single and rel == "":
+                rel = self.cfg.source.name
             path, _ = self.lookup(rel)
             chosen.add(path)
 
@@ -288,6 +293,19 @@ class Sink:
             yield data
 
 
+def file_chunks(chunks, size):
+    """Stop at the original file size and fail on premature EOF."""
+    if not size:
+        return
+    for chunk in chunks:
+        if len(chunk) >= size:
+            yield chunk[:size]
+            return
+        yield chunk
+        size -= len(chunk)
+    raise OSError("File was truncated during download.")
+
+
 def stream_zip(entries):
     sink = Sink()
     with ZipFile(
@@ -309,7 +327,8 @@ def stream_zip(entries):
                 path.open("rb") as source,
                 archive.open(info, "w") as dest,
             ):
-                while chunk := source.read(BLOCK):
+                chunks = iter(lambda: source.read(BLOCK), b"")
+                for chunk in file_chunks(chunks, info.file_size):
                     dest.write(chunk)
                     yield from sink.drain()
             yield from sink.drain()
