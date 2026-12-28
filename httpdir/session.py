@@ -119,6 +119,8 @@ class Session:
         self.cfg = cfg
         self.share = token()
         self.admin = token()
+        self.share_path = f"/s:{self.share}/"
+        self.host_path = f"/h:{self.admin}"
         self.urls = []
         self.networks = {}
         self.storage = Storage(cfg)

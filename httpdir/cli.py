@@ -345,10 +345,10 @@ def run(cfg):
         port = server.bind_addr[1]
         scheme = "https" if cfg.https else "http"
         session.urls = [
-            f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in networks
+            f"{scheme}://{ip}:{port}{session.share_path}" for ip in networks
         ]
         session.networks = networks
-        admin = f"{scheme}://{local}:{port}/host/{session.admin}"
+        admin = f"{scheme}://{local}:{port}{session.host_path}"
 
         _print_startup(cfg, session, admin)
         if cfg.open:

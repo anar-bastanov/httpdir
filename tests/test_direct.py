@@ -28,6 +28,33 @@ def test_direct_access_requires_opt_in(shared_dir):
     assert not app.extensions["httpdir"].history
 
 
+def test_browser_routes_do_not_shadow_files(shared_dir):
+    app = create_app(Config(shared_dir, shared_dir, authless=True))
+    session = app.extensions["httpdir"]
+    client = app.test_client()
+    for name in ("s", "h", "host", "status", "app.js", "text", "zip"):
+        assert client.put("/" + name, data=b"file").status_code == 201
+        assert client.get("/" + name).data == b"file"
+        (shared_dir / name).unlink()
+
+    for name in (
+        "s/" + session.share + "/status",
+        "h/" + session.admin,
+        "host/" + session.admin,
+    ):
+        assert client.put("/" + name, data=b"nested").status_code == 201
+        response = client.get("/" + name)
+        assert response.data == b"nested"
+        assert "Set-Cookie" not in response.headers
+    assert not session.devices
+    assert client.get(session.share_path).mimetype == "text/html"
+    assert client.get(session.host_path).status_code == 302
+    for path in (session.share_path, session.host_path):
+        for separator in (":", "%3A"):
+            url = path.replace(":", separator)
+            assert client.put(url, data=b"x").status_code == 404
+
+
 def test_browser_and_direct_clients_share_data(shared_dir):
     app = create_app(parse([str(shared_dir), "--authless"]))
     client = app.test_client()
@@ -52,6 +79,20 @@ def test_browser_and_direct_clients_share_data(shared_dir):
     assert "Set-Cookie" not in response.headers
 
 
+def test_ambiguous_direct_requests_have_no_side_effects(shared_dir):
+    cfg = Config(shared_dir, shared_dir, authless=True, collision="overwrite")
+    app = create_app(cfg)
+    client = app.test_client()
+    report = shared_dir / "report"
+    report.write_bytes(b"original")
+    assert client.get("/?text&zip").status_code == 400
+    assert client.get("/report?text").status_code == 400
+    assert client.put("/report?zip", data=b"other").status_code == 400
+    assert client.post("/?zip", data=b"other").status_code == 400
+    assert report.read_bytes() == b"original"
+    assert not app.extensions["httpdir"].history
+
+
 def test_direct_pin(shared_dir):
     cfg = parse(
         [str(shared_dir), "--authless", "--pin", "0123", "--pin-limit", "2/2m"]
@@ -73,7 +114,7 @@ def test_direct_pin(shared_dir):
     for _ in range(2):
         assert client.get("/", auth=("", "9999")).status_code == 401
     response = client.post(
-        f"/s/{session.share}/connect",
+        session.share_path + "connect",
         json={"pin": "0123"},
         headers={"X-Httpdir": "1"},
     )
@@ -271,7 +312,7 @@ def test_direct_files(shared_dir):
         assert client.get("/Photos/" + name).status_code in (400, 404)
     assert client.put(url, data=b"x").status_code == 403
     assert client.post("/", data=b"hi").status_code == 403
-    assert client.get(f"/s/{session.share}/status").status_code == 401
+    assert client.get(session.share_path + "status").status_code == 401
     session.blocked.add("127.0.0.1")
     assert client.get(url).status_code == 403
     assert client.get("/").status_code == 403

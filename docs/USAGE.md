@@ -170,6 +170,8 @@ python -m httpdir ./Shared -d ./Inbox --authless
 
 On another device, replace `http://HOST:PORT/` with the printed **Direct** address. Use `curl.exe` in Windows PowerShell if `curl` is an alias. Appending a filename to a Share link won't create a download link.
 
+Names such as `s`, `host` and `text` work as ordinary file paths. For example, `GET /text` downloads a file named `text`. `GET /?text` requests the latest message. Combining `?text` with a file path or ZIP selection returns `400`.
+
 ### List and download
 
 ```bash

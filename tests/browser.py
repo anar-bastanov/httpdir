@@ -265,7 +265,7 @@ def exercise(root):
     worker.start()
 
     base = f"http://127.0.0.1:{server.bind_addr[1]}"
-    session.urls = [base + "/s/" + session.share + "/"]
+    session.urls = [base + session.share_path]
     session.urls.append(session.urls[0].replace("127.0.0.1", "192.0.2.10"))
     session.networks = {
         "127.0.0.1": "Loopback",
@@ -296,8 +296,8 @@ def exercise(root):
                 page.set_default_timeout(6000)
                 page.on("pageerror", errors.append)
 
-            pc.goto(base + "/host/" + session.admin)
-            phone.goto(base + "/s/" + session.share + "/")
+            pc.goto(base + session.host_path)
+            phone.goto(base + session.share_path)
             phone.fill("#pin", "4321")
             phone.click("#unlock button")
             for page, label in [(pc, "desktop"), (phone, "mobile")]:

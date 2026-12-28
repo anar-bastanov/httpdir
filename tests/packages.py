@@ -6,6 +6,7 @@ import sys
 import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urljoin
 from urllib.request import (
     HTTPCookieProcessor,
     HTTPSHandler,
@@ -80,7 +81,7 @@ def smoke(command, tls=False, authless=False):
                         root + "connect",
                         b"{}",
                         headers={
-                            "Origin": root.split("/s/")[0],
+                            "Origin": urljoin(root, "/").rstrip("/"),
                             "X-Httpdir": "1",
                             "Content-Type": "application/json",
                         },
@@ -92,7 +93,7 @@ def smoke(command, tls=False, authless=False):
             assert status["authless"] == authless
             if authless:
                 direct = links["direct"]
-                assert direct == root.split("/s/")[0] + "/"
+                assert direct == urljoin(root, "/")
                 guest = build_opener(
                     HTTPSHandler(context=ssl._create_unverified_context())
                 )

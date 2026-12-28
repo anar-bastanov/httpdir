@@ -14,12 +14,9 @@ class Browser:
     def __init__(self, app, host=False):
         self.client = app.test_client()
         self.session = app.extensions["httpdir"]
-        self.url = f"/s/{self.session.share}/"
+        self.url = self.session.share_path
         if host:
-            assert (
-                self.client.get("/host/" + self.session.admin).status_code
-                == 302
-            )
+            assert self.client.get(self.session.host_path).status_code == 302
         else:
             assert self.post("connect", pin=self.session.cfg.pin).json == {
                 "ok": True

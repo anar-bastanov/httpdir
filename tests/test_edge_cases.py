@@ -392,7 +392,7 @@ def test_interrupted_download_releases_once(shared_dir):
 def test_share_link_without_trailing_slash(shared_dir):
     app = create_app(Config(shared_dir, shared_dir))
     client = app.test_client()
-    prefix = f"/s/{app.extensions['httpdir'].share}/"
+    prefix = app.extensions["httpdir"].share_path
     response = client.get(prefix.rstrip("/"))
     assert response.status_code == 308
     assert response.location == prefix
@@ -404,7 +404,7 @@ def test_share_link_without_trailing_slash(shared_dir):
     assert prefix.encode() not in response.data
     assert not app.extensions["httpdir"].history
 
-    for path in ("/", "/s/expired/"):
+    for path in ("/", "/s:expired/"):
         page = client.get(path, headers={"Accept": "text/html"})
         assert page.status_code == 404
         assert b"Share link" in page.data

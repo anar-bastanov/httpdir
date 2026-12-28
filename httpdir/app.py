@@ -121,7 +121,7 @@ def create_app(cfg):
     app.extensions["httpdir"] = state
 
     store = state.storage
-    prefix = f"/s/{state.share}/"
+    prefix = state.share_path
     cookie = "ps_" + state.share
 
     @app.errorhandler(HTTPException)
@@ -148,9 +148,7 @@ def create_app(cfg):
         is_direct = request.endpoint == "direct"
         if request.method in ("GET", "HEAD") and request.path == prefix[:-1]:
             return redirect(prefix, code=308)
-        if not request.endpoint or (
-            is_direct and request.path.startswith(prefix)
-        ):
+        if not request.endpoint or (is_direct and ":" in request.path):
             if request.method in ("GET", "HEAD"):
                 if request.path.startswith(prefix):
                     message = (
@@ -257,7 +255,7 @@ def create_app(cfg):
         )
         return response
 
-    @app.get("/host/" + state.admin)
+    @app.get(state.host_path)
     def host():
         return register(redirect(prefix), True)
 
@@ -582,23 +580,29 @@ def create_app(cfg):
             return Response(state.notes[0]["text"], mimetype="text/plain")
 
     def direct(relative=""):
+        text = "text" in request.args
+        archive = "zip" in request.args
+        if text and (relative or archive):
+            abort(400, "Use ?text at the share root.")
+        if archive and request.method not in ("GET", "HEAD"):
+            abort(400, "ZIP requests are downloads only.")
+
         if request.method == "PUT":
             if not cfg.uploads:
                 abort(403)
             return direct_upload(relative)
 
-        if request.method == "POST" or (
-            not relative
-            and (
-                "text" in request.args or (cfg.text_only and not request.args)
-            )
+        if (
+            request.method == "POST"
+            or text
+            or (cfg.text_only and not relative and not request.args)
         ):
             return direct_text()
 
         if not cfg.downloads:
             abort(403)
         name = relative.removesuffix("/")
-        if "zip" in request.args:
+        if archive:
             paths = request.args.getlist("zip")
             if paths == [""]:
                 return serve_zip([name])
