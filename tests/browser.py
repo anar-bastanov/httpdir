@@ -225,6 +225,24 @@ def check_host_controls(pc):
     pc.screenshot(path="build/transfers.png", full_page=True)
 
 
+def check_message_history(pc):
+    pc.click('[data-view="text"]')
+    pc.fill("#message", "🌐")
+    expect(pc.locator("#characters")).to_contain_text("1 / ")
+    expect(pc.locator("#cursor")).to_have_text("Ln 1, Col 2")
+    pc.click("#send")
+    note = pc.locator(".note").first
+    expect(note.locator("pre")).to_have_text("🌐")
+    pc.once("dialog", lambda dialog: dialog.accept())
+    note.get_by_role("button", name="Delete message").click()
+    pc.click('[data-view="activity"]')
+    history = pc.locator("#history .line")
+    expect(history.first).to_contain_text("Removed")
+    expect(history.nth(1)).to_contain_text("Sent")
+    for row in (history.first, history.nth(1)):
+        expect(row.locator(":scope > .sub")).to_have_text("1 character")
+
+
 def check_two_tabs(phone, session, root, errors):
     tab = phone.context.new_page()
     tab.on("pageerror", errors.append)
@@ -317,6 +335,7 @@ def exercise(root):
             check_resume(phone, root, session)
             check_text_exchange(pc, phone)
             check_host_controls(pc)
+            check_message_history(pc)
             check_two_tabs(phone, session, root, errors)
 
             pc.click('[data-view="files"]')

@@ -399,15 +399,23 @@ def create_app(cfg):
         data = body()
         with state.lock:
             if "remove" in data:
-                g.activity = "Remove message"
-                state.update_notes(
-                    [
-                        n
-                        for n in state.notes
-                        if n["id"] != data["remove"]
-                        or not (g.device.host or n["owner"] == g.device.id)
-                    ]
-                )
+                for index, note in enumerate(state.notes):
+                    if note["id"] != data["remove"]:
+                        continue
+                    if not g.device.host and note["owner"] != g.device.id:
+                        abort(403)
+                    remaining = state.notes.copy()
+                    remaining.pop(index)
+                    state.update_notes(remaining)
+                    state.record(
+                        g.device,
+                        "Removed",
+                        "Message",
+                        len(note["text"]),
+                        owner=note["owner"],
+                    )
+                    g.activity = "Remove message"
+                    break
             else:
                 send_text(data.get("text"))
         return {"ok": True}

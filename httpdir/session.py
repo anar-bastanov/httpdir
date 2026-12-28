@@ -91,6 +91,30 @@ class Upload:
             pass
 
 
+def valid_message(text):
+    if (
+        not isinstance(text, str)
+        or not 1 <= len(text) <= 65536
+        or not text.strip()
+    ):
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def message_revision(path):
+    if not path:
+        return None
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size
+
+
 def read_notes(path):
     if not path or not path.exists():
         return []
@@ -109,9 +133,10 @@ def read_notes(path):
         if (
             not isinstance(note, dict)
             or not isinstance(note.get("time"), int)
+            or not valid_message(note.get("text"))
             or any(
                 not isinstance(note.get(k), str)
-                for k in ("text", "id", "owner", "name")
+                for k in ("id", "owner", "name")
             )
         ):
             raise ValueError("Invalid message in httpdir message store.")
@@ -140,6 +165,7 @@ class Session:
         self.tickets = {}
         self.history = deque(maxlen=100)
 
+        self.notes_revision = message_revision(cfg.messages)
         self.notes = read_notes(cfg.messages)
         self.notes_version = token()
 
@@ -199,31 +225,33 @@ class Session:
     def touch(self):
         self.last_active = time.monotonic()
 
-    def done(self, device, kind, name, size):
+    def record(self, device, kind, name, size, owner=None):
         with self.lock:
             self.touch()
             self.history.appendleft(
                 {
                     "device": device.name,
-                    "owner": device.id,
+                    "owner": owner if owner is not None else device.id,
                     "kind": kind,
                     "name": name,
                     "size": size,
                     "time": now(),
                 }
             )
+
+    def done(self, device, kind, name, size):
+        with self.lock:
+            self.record(device, kind, name, size)
             if self.cfg.once and self.stop_at is None:
                 self.stop_at = time.monotonic() + 1.5
 
     def send_text(self, device, text):
         with self.lock:
             self.check_transfer()
-            if (
-                not isinstance(text, str)
-                or not text.strip()
-                or len(text) > 65536
-            ):
-                abort(400, "Enter between 1 and 65,536 characters.")
+            if not valid_message(text):
+                abort(
+                    400, "Enter between 1 and 65,536 valid UTF-8 characters."
+                )
 
             note = {
                 "id": token(),
@@ -250,7 +278,11 @@ class Session:
                 ) as f:
                     tmp = Path(f.name)
                     json.dump({"format": "httpdir-1", "notes": notes}, f)
+                revision = message_revision(tmp)
+                if message_revision(path) != self.notes_revision:
+                    abort(409, "Message file changed. Restart the server.")
                 os.replace(tmp, path)
+                self.notes_revision = revision
             finally:
                 if tmp:
                     tmp.unlink(missing_ok=True)

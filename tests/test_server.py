@@ -397,6 +397,25 @@ def test_pin_devices_and_ownership(shared_dir):
     guest.session.sweep(True)
 
 
+def test_message_history(shared_dir):
+    app = create_app(Config(shared_dir, shared_dir))
+    author, other, host = Browser(app), Browser(app), Browser(app, host=True)
+    author.post("notes", text="🌐")
+    note = author.request("status").json["notes"][0]
+    assert other.post("notes", remove=note["id"]).status_code == 403
+    assert len(host.session.history) == 1
+
+    for _ in range(2):
+        assert host.post("notes", remove=note["id"]).status_code == 200
+    history = author.request("status").json["history"]
+    assert history == host.request("status").json["history"]
+    assert other.request("status").json["history"] == []
+    assert [entry["kind"] for entry in history] == ["Removed", "Text"]
+    assert history[0]["device"] == "Host"
+    assert all(entry["size"] == 1 for entry in history)
+    assert "🌐" not in str(history)
+
+
 def test_notes_persistence_and_exclusion(shared_dir):
     args = [
         str(shared_dir),
@@ -415,6 +434,39 @@ def test_notes_persistence_and_exclusion(shared_dir):
     assert host.post("uploads", name="state.json", size=1).status_code == 404
     assert host.post("notes", remove=note["id"]).status_code == 200
     assert host.request("status").json["notes"] == []
+
+
+@pytest.mark.parametrize("change", ["create", "edit", "replace", "delete"])
+def test_external_message_file_changes(shared_dir, change):
+    path = shared_dir / "notes.json"
+    app = create_app(Config(shared_dir, shared_dir, messages=path))
+    user = Browser(app)
+    if change != "create":
+        assert user.post("notes", text="one").status_code == 200
+        assert user.post("notes", text="two").status_code == 200
+    before = user.request("status").json
+
+    if change == "delete":
+        path.unlink()
+    elif change == "replace":
+        replacement = shared_dir / "other"
+        replacement.write_bytes(b"unrelated")
+        replacement.replace(path)
+    else:
+        path.write_bytes(b"unrelated")
+
+    assert user.post("notes", text="new").status_code == 409
+    if before["notes"]:
+        note = before["notes"][0]
+        assert user.post("notes", remove=note["id"]).status_code == 409
+    after = user.request("status").json
+    assert after["notes"] == before["notes"]
+    assert after["history"] == before["history"]
+    if change == "delete":
+        assert not path.exists()
+    else:
+        assert path.read_bytes() == b"unrelated"
+    assert not list(shared_dir.glob(".httpdir-*"))
 
 
 @pytest.mark.parametrize("old_name", ["servedrop", "pyshare"])

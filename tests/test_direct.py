@@ -75,6 +75,7 @@ def test_browser_and_direct_clients_share_data(shared_dir):
     assert status["notes"][0]["text"] == "line 1\nline 2"
     assert status["online"] == 1 and len(status["devices"]) == 1
     assert host.post("notes", text="reply").status_code == 200
+    assert host.post("notes", text="\ud800").status_code == 400
     response = client.get("/?text", headers=html)
     assert response.mimetype == "text/plain" and response.data == b"reply"
     assert "Set-Cookie" not in response.headers

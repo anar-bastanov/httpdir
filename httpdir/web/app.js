@@ -825,9 +825,15 @@ function renderHistory() {
     const line = el("div", "line");
     const info = el("div", "details");
     const i = el("i");
-    i.innerHTML = svg(event.kind === "Text" ? "chat" : event.kind.toLowerCase());
-    info.append(i, detail(event.name, [event.kind, event.device, date(event.time)].join(" · ")));
-    line.append(info, el("span", "sub", event.kind === "Text" ? "" : bytes(event.size)));
+    const text = event.kind === "Text" || event.kind === "Removed";
+    const kind = event.kind === "Text" ? "Sent" : event.kind;
+    const size = text
+      ? event.size.toLocaleString() + (event.size === 1 ? " character" : " characters")
+      : bytes(event.size);
+    const icon = { Text: "chat", Removed: "remove" }[event.kind];
+    i.innerHTML = svg(icon || kind.toLowerCase());
+    info.append(i, detail(event.name, [kind, event.device, date(event.time)].join(" · ")));
+    line.append(info, el("span", "sub", size));
     h.append(line);
   }
 }
@@ -941,7 +947,8 @@ function updateNumbers() {
     message.selectionDirection === "backward" ? message.selectionStart : message.selectionEnd;
   const prefix = value.slice(0, caret),
     line = prefix.split("\n").length;
-  $("#cursor").textContent = "Ln " + line + ", Col " + (caret - prefix.lastIndexOf("\n"));
+  const column = Array.from(prefix.slice(prefix.lastIndexOf("\n") + 1)).length + 1;
+  $("#cursor").textContent = "Ln " + line + ", Col " + column;
   numbers.style.width = Math.max(4, String(value.split("\n").length).length + 2) + "ch";
 
   const rows = measure(message, (point, first) => {
@@ -975,10 +982,14 @@ function updateComposer() {
   const value = message.value;
   anchors.delete(message);
   scheduleNumbers();
-  $("#characters").textContent = value.length
-    ? value.length.toLocaleString() + " / " + message.maxLength.toLocaleString()
+  const length = Array.from(value).length;
+  const limit = Number(message.dataset.limit);
+  $("#characters").textContent = length
+    ? length.toLocaleString() + " / " + limit.toLocaleString()
     : "";
-  $("#send").disabled = sending || !value.trim();
+  message.setCustomValidity(length > limit ? "Message exceeds the character limit." : "");
+  $("#characters").classList.toggle("error", length > limit);
+  $("#send").disabled = sending || !value.trim() || length > limit;
 }
 
 $("#message").oninput = updateComposer;

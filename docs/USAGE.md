@@ -68,7 +68,7 @@ Open the device count to see connected browsers. A browser counts as online if i
 
 **Block IP** disconnects guests at that address and denies further requests from it, including Direct requests. Devices sharing an IP are affected together. **Allow** lets them reconnect. Blocks last for this session.
 
-**Transfers** shows the host the last 100 events across the session. Guests see their own events from that history. Uploads, downloads and sent messages appear here. Direct clients appear as **Direct** without adding a browser to the online count. Restarting clears the history and leaves completed files on disk.
+**Transfers** shows the host the last 100 events across the session. Guests see their own events from that history. It records file sizes for uploads and downloads, and character counts for sent and deleted messages. Direct clients appear as **Direct** without adding a browser to the online count. Restarting clears the history and leaves completed files on disk.
 
 ## Permissions
 
@@ -160,7 +160,7 @@ python -m httpdir --only-text --open --messages ./notes.json
 
 Messages normally disappear on shutdown. `--messages FILE` saves the latest 100 to a dedicated JSON file and reloads them next time. Use a new path or an existing httpdir message store. A new session with that file shares its saved messages with the new guests.
 
-`--messages` requires text sharing. Give each running server its own message file. The message file, TLS certificate and key must have distinct paths and cannot be the source or destination itself.
+`--messages` requires text sharing. Give each running server its own message file. If you edit, replace or remove it during a session, restart the server before sending or deleting messages. The message file, TLS certificate and key must have distinct paths and cannot be the source or destination itself.
 
 ## Direct transfers
 
