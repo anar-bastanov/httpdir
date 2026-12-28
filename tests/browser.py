@@ -94,6 +94,26 @@ def check_upload_restart(page, root, session):
     assert (root / "restart.txt").read_bytes() == payload
 
 
+def check_dialog_dismissal(pc):
+    for trigger, selector in [("#invite", "#share"), ("#online", "#devices")]:
+        dialog = pc.locator(selector)
+        pc.click(trigger)
+        dialog.locator("strong").first.click()
+        expect(dialog).to_be_visible()
+        pc.keyboard.press("Escape")
+        expect(dialog).to_be_hidden()
+
+        pc.click(trigger)
+        box = dialog.bounding_box()
+        pc.mouse.move(box["x"] + 25, box["y"] + 25)
+        pc.mouse.down()
+        pc.mouse.move(3, 3)
+        pc.mouse.up()
+        expect(dialog).to_be_visible()
+        pc.mouse.click(3, 3)
+        expect(dialog).to_be_hidden()
+
+
 def check_network_picker(pc, session):
     pc.click("#invite")
     pc.locator("#qr").evaluate("img => img.decode()")
@@ -129,7 +149,12 @@ def check_downloads(phone):
     phone.click("#clear")
     phone.locator(".entry").filter(has_text="Travel notes").click()
     expect(phone.locator("#media pre")).to_have_text("Itinerary")
-    phone.click("#preview [data-close]")
+    phone.touchscreen.tap(3, 3)
+    expect(phone.locator("#preview")).to_be_hidden()
+    expect(phone.locator("#media pre")).to_have_count(0)
+    phone.locator(".entry").filter(has_text="Travel notes").click()
+    phone.keyboard.press("Escape")
+    expect(phone.locator("#preview")).to_be_hidden()
     phone.locator(".entry").filter(has_text="Photos").click()
     expect(phone.locator("#rows .entry")).to_have_count(1)
     phone.click("#crumbs button:first-child")
@@ -263,6 +288,9 @@ def exercise(root):
                 accept_downloads=True,
             )
             phone = mobile.new_page()
+            phone.add_init_script(
+                "delete HTMLDialogElement.prototype.closedBy"
+            )
             errors = []
             for page in (phone, pc):
                 page.set_default_timeout(6000)
@@ -283,6 +311,7 @@ def exercise(root):
                 )
                 page.screenshot(path=f"build/{label}.png", full_page=True)
 
+            check_dialog_dismissal(pc)
             check_network_picker(pc, session)
             check_downloads(phone)
             check_resume(phone, root, session)

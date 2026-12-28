@@ -484,6 +484,28 @@ function render() {
 
 $$("[data-close]").forEach((b) => (b.onclick = () => b.closest("dialog").close()));
 
+for (const dialog of $$("dialog")) {
+  if ("closedBy" in dialog) {
+    dialog.closedBy = "any";
+    continue;
+  }
+
+  const outside = (event) => {
+    if (event.target !== dialog) return false;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    const { clientX: x, clientY: y } = event;
+    return x < left || x >= right || y < top || y >= bottom;
+  };
+  let startedOutside = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    startedOutside = event.isPrimary && event.button === 0 && outside(event);
+  });
+  dialog.addEventListener("click", (event) => {
+    if (startedOutside && outside(event)) dialog.close();
+    startedOutside = false;
+  });
+}
+
 $("#preview").onclose = () => $("#media").replaceChildren();
 
 async function preview(f) {
