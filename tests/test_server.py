@@ -355,6 +355,20 @@ def test_pin_window(shared_dir, monkeypatch):
     assert not host.session.failures
 
 
+def test_only_status_polls_count_as_online(shared_dir):
+    app = create_app(Config(shared_dir, shared_dir))
+    host = Browser(app, host=True)
+    guest = Browser(app)
+    assert guest.post("notes", text="hi").status_code == 200
+    status = host.request("status").json
+    assert status["online"] == 1
+    assert len(status["history"]) == 1
+    recent = next(d for d in status["devices"] if not d["online"])
+    assert guest.request("status").json["online"] == 2
+    assert host.post("devices", id=recent["id"]).status_code == 200
+    assert host.request("status").json["online"] == 1
+
+
 def test_pin_devices_and_ownership(shared_dir):
     app = create_app(Config(shared_dir, shared_dir, pin="1234"))
     guest = Browser(app)

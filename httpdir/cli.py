@@ -360,7 +360,7 @@ def run(cfg):
             if session.sweep():
                 break
 
-            active = len(session.active_devices())
+            active = session.online_count()
             if count != active:
                 count = active
                 log.info("Active browsers: %d", active)

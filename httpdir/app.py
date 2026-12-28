@@ -308,14 +308,11 @@ def create_app(cfg):
     def status():
         user = g.device
         with state.lock:
-            active = state.active_devices()
+            user.last_poll = user.seen
             devices = []
             incoming = []
             if user.host:
-                devices = [
-                    {"name": d.name, "ip": d.ip, "id": d.id, "host": d.host}
-                    for d in active
-                ]
+                devices = state.recent_devices()
                 incoming = [
                     {"name": u.name, "size": u.size, "offset": u.offset}
                     for u in state.uploads.values()
@@ -342,7 +339,11 @@ def create_app(cfg):
                 incoming=incoming,
                 id=user.id,
                 name=user.name,
-                online=len(active),
+                online=(
+                    sum(d["online"] for d in devices)
+                    if user.host
+                    else state.online_count()
+                ),
                 previews=PREVIEWS,
                 devices=devices,
                 blocked=sorted(state.blocked) if user.host else [],

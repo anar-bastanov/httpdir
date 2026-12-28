@@ -1134,7 +1134,8 @@ function renderDevices() {
   list.replaceChildren();
   for (const d of state.devices) {
     const line = el("div", "line");
-    line.append(detail(d.name + (d.id === state.id ? " (you)" : ""), d.ip));
+    const name = d.online ? d.name : "Recent connection";
+    line.append(detail(name + (d.id === state.id ? " (you)" : ""), d.ip));
     if (!d.host) line.append(button("Block IP", () => manage({ id: d.id })));
     list.append(line);
   }

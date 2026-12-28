@@ -14,6 +14,8 @@ from werkzeug.exceptions import Conflict, TooManyRequests, abort
 from .config import CHUNK
 from .storage import TEMP, Storage
 
+ONLINE_WINDOW = 20
+
 
 def token():
     return token_urlsafe(20)
@@ -30,6 +32,10 @@ class Device:
     host: bool = False
     id: str = field(default_factory=token)
     seen: float = field(default_factory=time.monotonic)
+    last_poll: float | None = None
+
+    def online(self, cutoff):
+        return self.last_poll is not None and self.last_poll > cutoff
 
 
 @dataclass
@@ -166,10 +172,25 @@ class Session:
                 abort(401, "Incorrect PIN.")
             del self.failures[ip]
 
-    def active_devices(self):
-        cutoff = time.monotonic() - 20
+    def online_count(self):
+        cutoff = time.monotonic() - ONLINE_WINDOW
         with self.lock:
-            return [d for d in self.devices.values() if d.seen > cutoff]
+            return sum(d.online(cutoff) for d in self.devices.values())
+
+    def recent_devices(self):
+        cutoff = time.monotonic() - ONLINE_WINDOW
+        with self.lock:
+            return [
+                {
+                    "name": d.name,
+                    "ip": d.ip,
+                    "id": d.id,
+                    "host": d.host,
+                    "online": d.online(cutoff),
+                }
+                for d in self.devices.values()
+                if d.seen > cutoff
+            ]
 
     def check_transfer(self):
         if self.cfg.once and (self.streaming or self.stop_at is not None):

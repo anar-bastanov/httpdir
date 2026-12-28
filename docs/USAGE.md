@@ -64,7 +64,9 @@ The browser sends up to three files at a time in 4 MiB chunks. Inactive partial 
 
 On the host page, **Connect** shows the QR code and a copyable Share link. If there are several network addresses, pick one from the menu.
 
-Open the device count to see connected browsers. **Block IP** disconnects guests at that address and denies further requests from it, including Direct requests. Devices sharing an IP are affected together. **Allow** lets them reconnect. Blocks last for this session.
+Open the device count to see connected browsers. A browser counts as online if it checked for updates in the last 20 seconds. Closing a tab can take that long to register. Tabs sharing a browser session count together.
+
+**Block IP** disconnects guests at that address and denies further requests from it, including Direct requests. Devices sharing an IP are affected together. **Allow** lets them reconnect. Blocks last for this session.
 
 **Transfers** shows the host the last 100 events across the session. Guests see their own events from that history. Uploads, downloads and sent messages appear here. Direct clients appear as **Direct** without adding a browser to the online count. Restarting clears the history and leaves completed files on disk.
 
