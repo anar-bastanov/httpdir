@@ -322,6 +322,40 @@ def test_concurrent_collisions(shared_dir):
             assert (shared_dir / "name.txt").read_bytes() == b"x"
 
 
+def test_pin_window(shared_dir, monkeypatch):
+    cfg = parse([str(shared_dir), "--pin", "0123", "--pin-limit", "2/2m"])
+    app = create_app(cfg)
+    host = Browser(app, host=True)
+    clock = 1000
+    monkeypatch.setattr(time, "monotonic", lambda: clock)
+
+    def login(pin, ip="127.0.0.1"):
+        return app.test_client().post(
+            host.url + "connect",
+            json={"pin": pin},
+            headers={"X-Httpdir": "1"},
+            environ_base={"REMOTE_ADDR": ip},
+        )
+
+    assert login("0000").status_code == 401
+    clock += 20
+    assert login("0000").status_code == 401
+    assert login(None).json == {"pin": True}
+    assert login("0123", "127.0.0.2").status_code == 200
+    blocked = login("0123")
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "100"
+    clock += 99.5
+    assert login("0123").headers["Retry-After"] == "1"
+    clock += 0.5
+    assert login("0123").status_code == 200
+    assert not host.session.failures
+    assert login("0000").status_code == 401
+    clock += 120
+    host.session.sweep()
+    assert not host.session.failures
+
+
 def test_pin_devices_and_ownership(shared_dir):
     app = create_app(Config(shared_dir, shared_dir, pin="1234"))
     guest = Browser(app)

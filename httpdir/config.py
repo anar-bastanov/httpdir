@@ -8,6 +8,7 @@ from . import __version__
 
 MIB = 1024**2
 CHUNK = 4 * MIB
+DEFAULT_PIN_LIMIT = (5, 60)
 TRANSFERS = {
     "download": "listings, previews, downloads and ZIPs",
     "upload": "file uploads",
@@ -22,6 +23,7 @@ class Config:
     bind: str = "0.0.0.0"
     port: int = 8000
     pin: str | None = None
+    pin_limit: tuple[int, int] = DEFAULT_PIN_LIMIT
     downloads: bool = True
     uploads: bool = True
     text: bool = True
@@ -62,6 +64,18 @@ def duration(value):
         int(match[1])
         * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
     )
+
+
+def pin_limit(value):
+    count, separator, window = value.partition("/")
+    if not re.fullmatch("[0-9]+", count) or not int(count):
+        raise argparse.ArgumentTypeError(
+            "use a positive count, e.g. 5 or 3/2m"
+        )
+    seconds = duration(window) if separator else DEFAULT_PIN_LIMIT[1]
+    if not seconds:
+        raise argparse.ArgumentTypeError("the PIN window must be positive")
+    return int(count), seconds
 
 
 def _parser():
@@ -161,6 +175,13 @@ def _parser():
     )
     network.add_argument("--pin", help="require a PIN of 4 to 12 digits")
     network.add_argument(
+        "--pin-limit",
+        type=pin_limit,
+        metavar="COUNT[/TIME]",
+        default=argparse.SUPPRESS,
+        help="wrong PINs per IP, e.g. 3/2m (default: 5/1m)",
+    )
+    network.add_argument(
         "--https",
         action="store_true",
         help="generate a temporary self-signed certificate",
@@ -249,6 +270,8 @@ def parse(argv=None):
         parser.error("supply both --cert and --key")
     if args.pin is not None and not re.fullmatch("[0-9]{4,12}", args.pin):
         parser.error("PIN must be 4 to 12 digits")
+    if hasattr(args, "pin_limit") and not args.pin:
+        parser.error("--pin-limit requires --pin")
     if not 0 <= args.port <= 65535:
         parser.error("port must be between 0 and 65535")
     if not args.bind.strip() or args.bind != args.bind.strip():

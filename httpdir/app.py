@@ -4,7 +4,6 @@ import stat
 import time
 from functools import lru_cache
 from importlib.resources import files
-from secrets import compare_digest
 
 import segno
 from flask import (
@@ -281,23 +280,7 @@ def create_app(cfg):
         if cfg.pin:
             if pin is None:
                 return {"pin": True}
-            with state.lock:
-                ip = request.remote_addr
-                recent = [
-                    t
-                    for t in state.failures.get(ip, [])
-                    if time.monotonic() - t < 60
-                ]
-                if len(recent) >= 5:
-                    abort(429, "Too many attempts. Try again in a minute.")
-                if (
-                    not isinstance(pin, str)
-                    or not pin.isascii()
-                    or not compare_digest(cfg.pin, pin)
-                ):
-                    state.failures[ip] = recent + [time.monotonic()]
-                    abort(401, "Incorrect PIN.")
-                state.failures.pop(ip, None)
+            state.verify_pin(request.remote_addr, pin)
 
         return register(jsonify(ok=True))
 

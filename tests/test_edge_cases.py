@@ -36,6 +36,13 @@ from .test_server import Browser
         ["--max-size", "-1"],
         ["--pin", "x123"],
         ["--pin", "123"],
+        ["--pin-limit", "3"],
+        ["--pin", "0123", "--pin-limit", "0"],
+        ["--pin", "0123", "--pin-limit", "2/0s"],
+        ["--pin", "0123", "--pin-limit", "-1/1m"],
+        ["--pin", "0123", "--pin-limit", "1/"],
+        ["--pin", "0123", "--pin-limit", "five/2m"],
+        ["--pin", "0123", "--pin-limit", "5/1m/2m"],
         ["--log-level", "loud"],
         ["--quiet", "--log-level", "debug"],
         ["--no-qr"],
@@ -96,6 +103,8 @@ def test_cli_options(shared_dir, capsys):
     output = capsys.readouterr().out
     assert "Share" in output and "QR" not in output
     assert parse(["-q"]).log_level == parse(["--quiet"]).log_level == "quiet"
+    assert parse(["--pin", "0123"]).pin_limit == (5, 60)
+    assert parse(["--pin", "0123", "--pin-limit", "2"]).pin_limit == (2, 60)
 
 
 @pytest.mark.parametrize("kind", ["upload", "download", "text"])

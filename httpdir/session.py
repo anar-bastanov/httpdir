@@ -7,9 +7,9 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from secrets import token_urlsafe
+from secrets import compare_digest, token_urlsafe
 
-from werkzeug.exceptions import Conflict, abort
+from werkzeug.exceptions import Conflict, TooManyRequests, abort
 
 from .config import CHUNK
 from .storage import TEMP, Storage
@@ -139,6 +139,30 @@ class Session:
         self.stop_at = None
         self.busy = 0
         self.streaming = 0
+
+    def verify_pin(self, ip, pin):
+        """Count wrong PINs in a rolling window for each client address."""
+        limit, window = self.cfg.pin_limit
+        with self.lock:
+            current = time.monotonic()
+            recent = self.failures.setdefault(ip, deque())
+            while recent and current - recent[0] >= window:
+                recent.popleft()
+            if len(recent) >= limit:
+                wait = window - int(current - recent[0])
+                unit = "second" if wait == 1 else "seconds"
+                raise TooManyRequests(
+                    f"Too many wrong PINs. Try again in {wait} {unit}.",
+                    retry_after=wait,
+                )
+            if (
+                not isinstance(pin, str)
+                or not pin.isascii()
+                or not compare_digest(self.cfg.pin, pin)
+            ):
+                recent.append(current)
+                abort(401, "Incorrect PIN.")
+            del self.failures[ip]
 
     def active_devices(self):
         cutoff = time.monotonic() - 20
@@ -311,6 +335,9 @@ class Session:
             self.tickets = {
                 k: v for k, v in self.tickets.items() if v[0] > current
             }
+            for ip, failed in list(self.failures.items()):
+                if current - failed[-1] >= self.cfg.pin_limit[1]:
+                    del self.failures[ip]
 
             return (self.stop_at is not None and current >= self.stop_at) or (
                 self.cfg.timeout
