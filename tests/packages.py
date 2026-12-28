@@ -32,7 +32,7 @@ def smoke(command, tls=False):
             [
                 *command,
                 folder,
-                "--read-only",
+                "--only-download",
                 "--port",
                 "0",
                 "--bind",

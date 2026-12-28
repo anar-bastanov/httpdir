@@ -39,10 +39,10 @@ def addresses(bind, qr=None):
     else:
         networks = interfaces()
 
-    if qr is not None and qr != "all":
+    if qr not in (None, "all", "none"):
         if qr not in networks:
             raise ValueError(
-                "Choose --qr all or one of " + ", ".join(networks)
+                "Choose --qr all, none or one of " + ", ".join(networks)
             )
         networks = {qr: networks[qr], **networks}
     return networks
@@ -101,13 +101,13 @@ def print_links(cfg, networks, urls):
     for name, url in zip(networks.values(), urls):
         print("  Share     ", f"{name}  {url}" if name else url)
 
-    if len(urls) > 1:
+    if len(urls) > 1 and cfg.qr not in ("none", "all"):
         print(
             "\n  Switch networks in Connect on the host page, "
             "or start with --qr IP or --qr all."
         )
 
-    if cfg.no_qr:
+    if cfg.qr == "none":
         return
 
     for ip, url in zip(networks, urls):

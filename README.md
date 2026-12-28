@@ -47,16 +47,16 @@ Use `--open` to manage connected devices and switch QR codes on the host page. K
 
 ```bash
 # Share one file and stop after it is downloaded
-python -m httpdir report.pdf --read-only --once
+python -m httpdir report.pdf --only-download --once
 
 # Share one directory and receive files in another
 python -m httpdir ./shared -d ./inbox
 
-# Receive files without sharing any
-python -m httpdir --upload-only -d ./photos --max-size 500M
+# Accept uploads and text without sharing files
+python -m httpdir --no-download -d ./photos --max-size 500M
 
 # Exchange text and stop after 15 minutes of inactivity
-python -m httpdir --text-only --open --timeout 15m
+python -m httpdir --only-text --open --timeout 15m
 ```
 
 See `python -m httpdir --help` for all options.

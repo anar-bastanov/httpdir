@@ -1,12 +1,18 @@
 import argparse
 import re
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 
 from . import __version__
 
 MIB = 1024**2
 CHUNK = 4 * MIB
+TRANSFERS = {
+    "download": "listings, previews, downloads and ZIPs",
+    "upload": "file uploads",
+    "text": "text sharing",
+}
 
 
 @dataclass
@@ -16,11 +22,10 @@ class Config:
     bind: str = "0.0.0.0"
     port: int = 8000
     pin: str | None = None
-    read_only: bool = False
-    upload_only: bool = False
-    text_only: bool = False
+    downloads: bool = True
+    uploads: bool = True
+    text: bool = True
     hidden: bool = False
-    no_qr: bool = False
     qr: str | None = None
     once: bool = False
     timeout: int = 0
@@ -33,14 +38,6 @@ class Config:
     open: bool = False
     log_level: str = "info"
     protected: set[Path] = field(default_factory=set)
-
-    @property
-    def uploads(self):
-        return not (self.read_only or self.text_only)
-
-    @property
-    def downloads(self):
-        return not (self.upload_only or self.text_only)
 
 
 def size(value):
@@ -70,107 +67,143 @@ def duration(value):
 def _parser():
     parser = argparse.ArgumentParser(
         prog="httpdir",
+        usage="%(prog)s [path] [options]",
         description="Share with browsers on your LAN.",
+        formatter_class=partial(argparse.HelpFormatter, max_help_position=30),
         allow_abbrev=False,
     )
-    parser.add_argument(
-        "-V",
-        "-v",
-        "--version",
-        action="version",
-        version=f"%(prog)s {__version__}",
-    )
-    parser.add_argument(
+    version = f"%(prog)s {__version__}"
+    parser.add_argument("-v", "--version", action="version", version=version)
+
+    files = parser.add_argument_group("files")
+    files.add_argument(
         "path",
         nargs="?",
         type=Path,
-        help="directory or single file (default: current directory)",
+        help="file or directory (default: current directory)",
     )
-    parser.add_argument(
-        "-s", "--source", type=Path, help="alternative to the positional path"
+    files.add_argument(
+        "-s",
+        "--source",
+        metavar="PATH",
+        type=Path,
+        help="same as the positional path",
     )
-    parser.add_argument(
+    files.add_argument(
         "-d",
         "--destination",
+        metavar="DIR",
         type=Path,
-        help="upload directory (default: Received inside or beside source)",
+        help="upload directory (default: Received)",
     )
-    parser.add_argument(
-        "-p",
-        "--port",
-        type=int,
-        default=8000,
-        help="default 8000, 0 chooses a free port",
-    )
-    parser.add_argument(
-        "-b",
-        "--bind",
-        default="0.0.0.0",
-        help="IPv4 address or hostname (default: all IPv4 interfaces)",
-    )
-
-    modes = parser.add_mutually_exclusive_group()
-    modes.add_argument(
-        "--read-only", action="store_true", help="downloads only"
-    )
-    modes.add_argument(
-        "--upload-only",
-        action="store_true",
-        help="receive files without sharing a listing",
-    )
-    modes.add_argument(
-        "--text-only", action="store_true", help="disable file transfers"
-    )
-    parser.add_argument("--pin", help="require a 4 to 12 digit PIN")
-
-    qr = parser.add_mutually_exclusive_group()
-    qr.add_argument(
-        "--no-qr", action="store_true", help="omit terminal QR code"
-    )
-    qr.add_argument(
-        "--qr",
-        metavar="IP|all",
-        help="show the QR code for one local IPv4 address or all of them",
-    )
-
-    parser.add_argument(
+    files.add_argument(
         "--hidden",
         action="store_true",
         help="include hidden files and directories",
     )
-    parser.add_argument(
+    files.add_argument(
         "--max-size",
+        metavar="SIZE",
         type=size,
         default=0,
-        help="upload limit per file, e.g. 500M (default unlimited)",
+        help="per-file upload limit, e.g. 500M (default: none)",
     )
-    parser.add_argument(
+    files.add_argument(
         "--collision",
+        metavar="MODE",
         choices=["rename", "reject", "overwrite"],
         default="rename",
-        help="duplicate uploads (default rename)",
+        help="rename (default), reject or overwrite duplicates",
     )
-    parser.add_argument(
+    files.add_argument(
+        "--messages",
+        metavar="FILE",
+        type=Path,
+        help="save the last 100 messages to a JSON file",
+    )
+
+    modes = parser.add_argument_group(
+        "transfers",
+        "Use one --only-* flag or up to two different --no-* flags.",
+    )
+    for kind, description in TRANSFERS.items():
+        modes.add_argument(
+            f"--only-{kind}",
+            dest="only",
+            action="append_const",
+            const=kind,
+            default=[],
+            help=f"allow only {description}",
+        )
+        modes.add_argument(
+            f"--no-{kind}",
+            dest="disabled",
+            action="append_const",
+            const=kind,
+            default=[],
+            help=f"disable {description}",
+        )
+
+    network = parser.add_argument_group("network and access")
+    network.add_argument(
+        "-p",
+        "--port",
+        type=int,
+        default=8000,
+        help="use 0 for a free port (default: 8000)",
+    )
+    network.add_argument(
+        "-b",
+        "--bind",
+        metavar="ADDR",
+        default="0.0.0.0",
+        help="IPv4 address or hostname (default: 0.0.0.0)",
+    )
+    network.add_argument("--pin", help="require a PIN of 4 to 12 digits")
+    network.add_argument(
+        "--https",
+        action="store_true",
+        help="generate a temporary self-signed certificate",
+    )
+    network.add_argument(
+        "--cert",
+        metavar="FILE",
+        type=Path,
+        help="PEM certificate chain (enables HTTPS)",
+    )
+    network.add_argument(
+        "--key", metavar="FILE", type=Path, help="PEM private key for --cert"
+    )
+
+    session = parser.add_argument_group("session and logging")
+    session.add_argument(
+        "--open", action="store_true", help="open the host dashboard"
+    )
+    session.add_argument(
+        "--qr",
+        metavar="IP|all|none",
+        help="choose which terminal QR codes to show",
+    )
+    session.add_argument(
+        "--once",
+        action="store_true",
+        help="stop after the first successful transfer",
+    )
+    session.add_argument(
         "--timeout",
+        metavar="TIME",
         type=duration,
         default=0,
         help="stop after inactivity, e.g. 15m",
     )
-    parser.add_argument(
-        "--once",
-        action="store_true",
-        help="stop after first successful transfer",
-    )
-    parser.add_argument(
-        "--open", action="store_true", help="open the host dashboard"
-    )
 
-    logs = parser.add_mutually_exclusive_group()
+    logs = session.add_mutually_exclusive_group()
     logs.add_argument(
         "--log-level",
-        choices=["quiet", "error", "info", "debug"],
+        metavar="LEVEL",
+        choices=["error", "info", "debug"],
         default="info",
-        help="console activity (default: info, debug logs every request)",
+        help="error, info (default) or debug for every request",
     )
     logs.add_argument(
         "-q",
@@ -181,27 +214,34 @@ def _parser():
         help="hide activity logs",
     )
 
-    parser.add_argument(
-        "--messages",
-        type=Path,
-        help="persist last 100 text messages in a dedicated JSON file",
-    )
-    parser.add_argument(
-        "--https",
-        action="store_true",
-        help="generate a temporary self-signed certificate",
-    )
-    parser.add_argument(
-        "--cert", type=Path, help="PEM certificate chain (enables HTTPS)"
-    )
-    parser.add_argument("--key", type=Path, help="PEM private key for --cert")
     return parser
+
+
+def _transfers(parser, args):
+    if len(args.only) > 1:
+        parser.error("choose just one --only-* flag")
+    if args.only and args.disabled:
+        parser.error("cannot combine --only-* and --no-* flags")
+    if len(set(args.disabled)) != len(args.disabled):
+        parser.error("use each --no-* flag only once")
+
+    enabled = set(args.only or TRANSFERS).difference(args.disabled)
+    if not enabled:
+        parser.error("enable at least one of downloads, uploads or text")
+    if args.messages and "text" not in enabled:
+        parser.error("--messages requires text sharing")
+
+    args.downloads = "download" in enabled
+    args.uploads = "upload" in enabled
+    args.text = "text" in enabled
+    del args.only, args.disabled
 
 
 def parse(argv=None):
     """Validate command-line options and resolve the session paths."""
     parser = _parser()
     args = parser.parse_args(argv)
+    _transfers(parser, args)
 
     if args.path and args.source:
         parser.error("choose a path or --source")
@@ -213,8 +253,6 @@ def parse(argv=None):
         parser.error("port must be between 0 and 65535")
     if not args.bind.strip() or args.bind != args.bind.strip():
         parser.error("provide an IPv4 address or hostname")
-    if args.messages and (args.read_only or args.upload_only):
-        parser.error("--messages requires text sharing")
 
     source = args.source or args.path or Path.cwd()
     args.source = source.expanduser().resolve()
@@ -225,9 +263,7 @@ def parse(argv=None):
         args.destination = args.destination.expanduser().resolve()
     else:
         args.destination = root / "Received"
-        if not (args.read_only or args.text_only) and (
-            args.destination.resolve() != args.destination
-        ):
+        if args.uploads and args.destination.resolve() != args.destination:
             parser.error("Received is a link. Set --destination explicitly.")
 
     cfg = Config(**vars(args))

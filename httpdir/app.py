@@ -123,7 +123,6 @@ def create_app(cfg):
     store = state.storage
     prefix = f"/s/{state.share}/"
     cookie = "ps_" + state.share
-    notes_enabled = not (cfg.upload_only or cfg.read_only)
 
     @app.errorhandler(HTTPException)
     def http_error(e):
@@ -322,13 +321,13 @@ def create_app(cfg):
 
             notes = None
             if request.args.get("notes") != state.notes_version:
-                notes = state.notes if notes_enabled else []
+                notes = state.notes if cfg.text else []
 
             return jsonify(
                 version=__version__,
                 uploads=cfg.uploads,
                 downloads=cfg.downloads,
-                text=notes_enabled,
+                text=cfg.text,
                 persistent=bool(cfg.messages),
                 chunk=CHUNK,
                 limit=cfg.max_size,
@@ -385,7 +384,7 @@ def create_app(cfg):
 
     @app.post(prefix + "notes")
     def notes():
-        if not notes_enabled:
+        if not cfg.text:
             abort(403)
 
         data = body()

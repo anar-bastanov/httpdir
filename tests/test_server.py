@@ -237,30 +237,58 @@ def test_file_symlink(shared_dir):
     assert user.zip([""]) == {}
     assert user.post("uploads", name="link.txt", size=1).status_code == 404
 
-    explicit = Browser(create_app(parse([str(link), "--read-only"])))
+    explicit = Browser(create_app(parse([str(link), "--only-download"])))
     assert explicit.zip([""]) == {"original.txt": b"original"}
 
 
-def test_single_and_modes(shared_dir):
+def test_single_file(shared_dir):
     file = shared_dir / "test"
     file.write_bytes(b"test")
     (shared_dir / "other").touch()
-    user = Browser(create_app(parse([str(file), "--read-only"])))
+    user = Browser(create_app(parse([str(file), "--only-download"])))
 
     assert user.zip([""]) == {"test": b"test"}
     assert user.request("file?path=other").status_code == 404
     assert user.post("uploads", name="x", size=10).status_code == 403
     assert user.post("notes", text="x").status_code == 403
 
-    for mode in ["--text-only", "--upload-only"]:
-        user = Browser(create_app(parse([str(shared_dir), mode])))
-        assert user.request("list").status_code == 403
-        assert user.request("file?path=other").status_code == 403
-        assert user.post("archives", paths=[""]).status_code == 403
-        assert user.post("uploads", name="x", size=2).status_code == (
-            403 if mode == "--text-only" else 200
-        )
-        user.session.sweep(True)
+
+def test_browser_permissions(shared_dir, transfer_flags):
+    (shared_dir / "sample.txt").write_text("hello")
+    flags = [str(shared_dir), *transfer_flags]
+    downloads = "--no-download" not in flags
+    uploads = "--no-upload" not in flags
+    text = "--no-text" not in flags
+    if text:
+        flags.extend(["--messages", str(shared_dir / "messages.json")])
+
+    user = Browser(create_app(parse(flags)))
+    status = user.request("status").json
+    assert status["downloads"] == downloads
+    assert status["uploads"] == uploads
+    assert status["text"] == text
+
+    expected = 200 if downloads else 403
+    for url in (
+        "list",
+        "file?path=sample.txt",
+        "file?path=sample.txt&preview=1",
+    ):
+        response = user.request(url)
+        assert response.status_code == expected
+        response.close()
+    assert user.post("archives", paths=[""]).status_code == expected
+
+    if uploads:
+        assert user.put(user.start("new.txt", 1), b"x").status_code == 200
+        assert (shared_dir / "Received/new.txt").read_bytes() == b"x"
+    else:
+        assert user.post("uploads", name="x", size=1).status_code == 403
+
+    response = user.post("notes", text="message")
+    assert response.status_code == (200 if text else 403)
+    assert bool(user.request("status").json["notes"]) == text
+    assert (shared_dir / "messages.json").exists() == text
 
 
 def test_concurrent_collisions(shared_dir):

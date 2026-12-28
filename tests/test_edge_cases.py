@@ -38,11 +38,23 @@ from .test_server import Browser
         ["--pin", "123"],
         ["--log-level", "loud"],
         ["--quiet", "--log-level", "debug"],
-        ["--no-qr", "--qr", "all"],
+        ["--no-qr"],
+        ["-V"],
+        ["--log-level", "quiet"],
         ["--cert", "cert.pem"],
         ["--collision", "destroy"],
-        ["--upload-only", "--read-only"],
-        ["--upload-only", "--messages", "messages.json"],
+        ["--read-only"],
+        ["--download-only"],
+        ["--upload-only"],
+        ["--text-only"],
+        ["--only-upload", "--only-upload"],
+        ["--no-text", "--no-text"],
+        ["--only-text", "--only-upload"],
+        ["--only-text", "--no-text"],
+        ["--no-download", "--only-upload"],
+        ["--only-download", "--messages", "messages.json"],
+        ["--no-download", "--no-upload", "--no-text"],
+        ["--no-text", "--messages", "messages.json"],
         ["--over"],
         [".", "-s", "."],
     ],
@@ -65,7 +77,7 @@ def test_invalid_paths(shared_dir):
             parse(args)
 
 
-@pytest.mark.parametrize("flag", ["--version", "-V", "-v"])
+@pytest.mark.parametrize("flag", ["--version", "-v"])
 def test_cli_version(flag, shared_dir, monkeypatch, capsys):
     monkeypatch.chdir(shared_dir)
     with pytest.raises(SystemExit) as exit_code:
@@ -74,6 +86,22 @@ def test_cli_version(flag, shared_dir, monkeypatch, capsys):
     assert exit_code.value.code == 0
     assert capsys.readouterr().out.strip() == f"httpdir {__version__}"
     assert not list(shared_dir.iterdir())
+
+
+def test_cli_options(shared_dir, capsys):
+    cfg = parse([str(shared_dir), "--no-upload", "--qr", "none"])
+    assert cfg.downloads and not cfg.uploads and cfg.text
+    networks = addresses("127.0.0.1", cfg.qr)
+    print_links(cfg, networks, ["http://127.0.0.1:8000/"])
+    output = capsys.readouterr().out
+    assert "Share" in output and "QR" not in output
+    assert parse(["-q"]).log_level == parse(["--quiet"]).log_level == "quiet"
+
+
+@pytest.mark.parametrize("kind", ["upload", "download", "text"])
+def test_only_matches_disabling_the_other_two(kind):
+    others = {"upload", "download", "text"} - {kind}
+    assert parse([f"--only-{kind}"]) == parse([f"--no-{k}" for k in others])
 
 
 def test_share_file_named_version(shared_dir, monkeypatch):
@@ -447,7 +475,8 @@ def test_https_with_idle_connection_and_rejected_certificate(shared_dir):
         "127.0.0.1",
         "--port",
         "0",
-        "--no-qr",
+        "--qr",
+        "none",
         "--timeout",
         "12",
     ]
@@ -510,7 +539,8 @@ def test_second_server_same_directory(shared_dir):
         str(shared_dir),
         "-b",
         "127.0.0.1",
-        "--no-qr",
+        "--qr",
+        "none",
         "--timeout",
         "10",
         "--once",
