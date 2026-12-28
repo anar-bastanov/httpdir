@@ -1,4 +1,5 @@
 import logging
+import re
 import socket
 import ssl
 import subprocess
@@ -14,7 +15,14 @@ import pytest
 
 from httpdir import __version__
 from httpdir.app import create_app
-from httpdir.cli import _print_startup, addresses, message_lock, print_links
+from httpdir.cli import (
+    LogFormatter,
+    _print_startup,
+    addresses,
+    message_lock,
+    print_links,
+    use_color,
+)
 from httpdir.config import Config, parse
 from tools.check_release import version_for
 
@@ -115,15 +123,23 @@ def test_cli_options(shared_dir, capsys):
     assert parse(["--pin", "0123", "--pin-limit", "2"]).pin_limit == (2, 60)
 
 
-def test_startup_output_is_grouped(shared_dir, capsys):
+def startup(shared_dir, capsys, *args):
     cfg = parse(
-        [str(shared_dir), "--authless", "--pin", "0123", "--qr", "none"]
+        [str(shared_dir), "--authless", "--pin", "0123", "--qr", "none", *args]
     )
     networks = {"10.0.0.1": "Wi-Fi", "10.0.0.2": "Ethernet"}
     urls = [f"http://{ip}:8000/s/key" for ip in networks]
     session = type("Session", (), {"networks": networks, "urls": urls})
     _print_startup(cfg, session, "http://127.0.0.1:8000/host")
-    output = capsys.readouterr().out
+    return capsys.readouterr().out
+
+
+def test_startup_output_is_grouped(shared_dir, capsys, monkeypatch):
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    output = startup(
+        shared_dir, capsys, "--color", "never", "--collision", "overwrite"
+    )
+    assert "\x1b" not in output
     assert "\n\n\n" not in output and output.endswith("private.\n\n")
     groups = [group.split("\n") for group in output.strip("\n").split("\n\n")]
     assert [group[0].split()[0] for group in groups] == [
@@ -136,6 +152,79 @@ def test_startup_output_is_grouped(shared_dir, capsys):
         "Ready.",
     ]
     assert [line.split()[0] for line in groups[4]] == ["Share", "Direct"]
+
+
+def test_color_only_styles_the_plain_output(shared_dir, capsys, monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr("httpdir.cli.segno.make_qr", lambda *args, **kw: qr)
+    qr = type("QR", (), {"terminal": lambda self, **kw: print("[qr]")})()
+    args = ("--collision", "overwrite", "--qr", "all")
+    plain = startup(shared_dir, capsys, *args)
+    colored = startup(shared_dir, capsys, *args, "--color", "always")
+    assert "\x1b" not in plain and "\x1b[1mShare\x1b[0m     " in colored
+    assert re.sub("\x1b\\[[0-9;]*m", "", colored) == plain
+    assert not set(re.findall("\x1b\\[([0-9;]*)m", colored)) - {
+        "0",
+        "1",
+        "2",
+        "36",
+        "1;31",
+        "1;32",
+    }
+    for link in (
+        "http://127.0.0.1:8000/host",
+        "http://10.0.0.1:8000/s/key",
+        "http://10.0.0.2:8000/",
+        "10.0.0.2",
+    ):
+        assert f"\x1b[36m{link}\x1b[0m" in colored
+
+
+@pytest.mark.parametrize(
+    "choice, env, tty, expected",
+    [
+        ("auto", {}, True, True),
+        ("auto", {}, False, False),
+        ("auto", {"NO_COLOR": "1"}, True, False),
+        ("auto", {"NO_COLOR": ""}, True, True),
+        ("auto", {"TERM": "dumb"}, True, False),
+        ("auto", {"FORCE_COLOR": "1"}, False, True),
+        ("auto", {"NO_COLOR": "1", "FORCE_COLOR": "1"}, True, False),
+        ("never", {"FORCE_COLOR": "1"}, True, False),
+        ("always", {"NO_COLOR": "1"}, False, True),
+    ],
+)
+def test_color_choice(choice, env, tty, expected, monkeypatch):
+    for name in ("NO_COLOR", "FORCE_COLOR", "TERM"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("httpdir.cli._enable_ansi", lambda stream: True)
+    stream = type("Stream", (), {"isatty": lambda self: tty})()
+    assert use_color(stream, choice) is expected
+
+
+def test_log_colors_never_touch_messages():
+    def line(color, level, message="1.2.3.4  404 GET  file"):
+        record = logging.LogRecord(
+            "httpdir", level, __file__, 1, "%s", (message,), None
+        )
+        record.created = 0
+        return LogFormatter(color).format(record)
+
+    time = line(False, 20)[:8]
+    assert line(False, 40) == time + "  1.2.3.4  404 GET  file"
+    assert line(True, 40) == (
+        f"\x1b[2m{time}\x1b[0m  "
+        "\x1b[36m1.2.3.4\x1b[0m\x1b[31m  404 GET  file\x1b[0m"
+    )
+    assert line(True, 20).endswith(
+        "\x1b[0m  \x1b[36m1.2.3.4\x1b[0m  404 GET  file"
+    )
+    for message in ("Active browsers: 1", "1.2.3.4x  file", "Host 1.2.3.4"):
+        plain = line(False, 20, message)
+        assert re.sub("\x1b\\[[0-9;]*m", "", line(True, 20, message)) == plain
+        assert "\x1b[36m" not in line(True, 20, message)
 
 
 @pytest.mark.parametrize("kind", ["upload", "download", "text"])

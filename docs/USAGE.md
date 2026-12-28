@@ -372,6 +372,14 @@ The host terminal shows request times, client IPs, HTTP statuses, methods and ac
 
 Choose a log level or quiet mode. Neither setting changes the Transfers tab. Message logs show lengths instead of message bodies. The terminal still contains private startup links.
 
+In a terminal, labels are bold, links and client IPs are cyan, times are dim and errors are red. Only the terminal theme's own colors are used, so the text stays readable on its background. Output written to a file or pipe is never colored.
+
+| Option | Output |
+| --- | --- |
+| `--color auto` | Default. Color only in a terminal. A non-empty `NO_COLOR` turns it off, and a non-empty `FORCE_COLOR` turns it on. |
+| `--color never` | Plain text, whatever the environment says |
+| `--color always` | Color even when output is redirected, e.g. to `less -R` |
+
 ## Troubleshooting
 
 | Symptom | Check |

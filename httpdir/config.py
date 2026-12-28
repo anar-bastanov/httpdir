@@ -39,6 +39,7 @@ class Config:
     messages: Path | None = None
     open: bool = False
     log_level: str = "info"
+    color: str = "auto"
     protected: set[Path] = field(default_factory=set)
     authless: bool = False
 
@@ -243,6 +244,13 @@ def _parser():
         action="store_const",
         const="quiet",
         help="hide activity logs",
+    )
+    session.add_argument(
+        "--color",
+        metavar="WHEN",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="color output: auto (default), always or never",
     )
 
     return parser

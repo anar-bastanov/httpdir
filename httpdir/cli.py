@@ -1,5 +1,7 @@
 import ipaddress
 import logging
+import os
+import re
 import socket
 import sys
 import tempfile
@@ -23,6 +25,69 @@ from .config import CHUNK, parse
 from .interfaces import disconnected
 
 log = logging.getLogger("httpdir")
+
+BOLD, DIM, RED, GREEN, CYAN = "1", "2", "31", "32", "36"
+CLIENT = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3})( .*)", re.DOTALL)
+
+
+def _enable_ansi(stream):
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        mode = wintypes.DWORD()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        return bool(
+            mode.value & 4 or kernel32.SetConsoleMode(handle, mode.value | 4)
+        )
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def use_color(stream, choice="auto"):
+    if choice == "never":
+        return False
+    if choice == "always":
+        _enable_ansi(stream)
+        return True
+    if os.environ.get("NO_COLOR"):
+        return False
+    if os.environ.get("FORCE_COLOR"):
+        _enable_ansi(stream)
+        return True
+    if os.environ.get("TERM") == "dumb":
+        return False
+    try:
+        tty = stream.isatty()
+    except (AttributeError, ValueError):
+        return False
+    return tty and _enable_ansi(stream)
+
+
+def painter(color):
+    if not color:
+        return lambda text, *codes: str(text)
+    return lambda text, *codes: f"\x1b[{';'.join(codes)}m{text}\x1b[0m"
+
+
+class LogFormatter(logging.Formatter):
+    def __init__(self, color=False):
+        super().__init__("%(asctime)s  %(message)s", "%H:%M:%S")
+        self.paint = painter(color)
+
+    def formatMessage(self, record):
+        client, message = "", record.message
+        if match := CLIENT.fullmatch(message):
+            client, message = self.paint(match[1], CYAN), match[2]
+        if record.levelno >= logging.ERROR:
+            message = self.paint(message, RED)
+        return f"{self.paint(record.asctime, DIM)}  {client}{message}"
 
 
 class Request(HTTPRequest):
@@ -168,13 +233,19 @@ def interfaces():
     return {ip: usable[ip] for ip in ordered} or {"127.0.0.1": "Loopback"}
 
 
+def label(paint, name):
+    return f"  {paint(name, BOLD)}{' ' * (10 - len(name))}"
+
+
 def print_links(cfg, networks, urls):
+    paint = painter(use_color(sys.stdout, cfg.color))
     for index, (name, url) in enumerate(zip(networks.values(), urls)):
         if index and cfg.authless:
             print()
-        print("  Share     ", f"{name}  {url}" if name else url)
+        link = paint(url, CYAN)
+        print(label(paint, "Share"), f"{name}  {link}" if name else link)
         if cfg.authless:
-            print("  Direct    ", urljoin(url, "/"))
+            print(label(paint, "Direct"), paint(urljoin(url, "/"), CYAN))
 
     if len(urls) > 1 and cfg.qr not in ("none", "all"):
         print(
@@ -187,7 +258,10 @@ def print_links(cfg, networks, urls):
 
     for ip, url in zip(networks, urls):
         name = networks[ip]
-        print(f"\n  QR code for {ip}" + (f" ({name})" if name else ""))
+        print(
+            f"\n  QR code for {paint(ip, CYAN)}"
+            + (f" ({name})" if name else "")
+        )
         qr = segno.make_qr(url, error="m")
         try:
             qr.terminal(compact=True)
@@ -288,14 +362,18 @@ def message_lock(path):
 
 
 def _print_startup(cfg, session, admin):
-    print(f"\n  httpdir {__version__}  /  Press Ctrl+C to stop")
+    paint = painter(use_color(sys.stdout, cfg.color))
+    print(
+        f"\n  {paint('httpdir', BOLD)} {__version__}  "
+        + paint("/  Press Ctrl+C to stop", DIM)
+    )
 
     if cfg.downloads or cfg.uploads:
         print()
     if cfg.downloads:
-        print("  Sharing   ", cfg.source)
+        print(label(paint, "Sharing"), cfg.source)
     if cfg.uploads:
-        print("  Receiving ", cfg.destination)
+        print(label(paint, "Receiving"), cfg.destination)
 
     notices = []
     if cfg.authless and cfg.pin:
@@ -306,16 +384,20 @@ def _print_startup(cfg, session, admin):
         notices.append("  HTTP is unencrypted. Use only on a trusted network.")
     if cfg.collision == "overwrite" and cfg.uploads:
         notices.append(
-            "  Warning: uploads can replace existing files in the destination."
+            f"  {paint('Warning:', BOLD, RED)} uploads can replace "
+            "existing files in the destination."
         )
     if notices:
         print()
         print(*notices, sep="\n")
 
-    print("\n  Host only ", admin)
+    print("\n" + label(paint, "Host only"), paint(admin, CYAN))
     print()
     print_links(cfg, session.networks, session.urls)
-    print("\n  Ready. Keep the host link private.\n", flush=True)
+    print(
+        f"\n  {paint('Ready.', BOLD, GREEN)} Keep the host link private.\n",
+        flush=True,
+    )
 
 
 def run(cfg):
@@ -391,12 +473,13 @@ def main(argv=None):
 
     try:
         cfg = parse(argv)
+        handler = logging.StreamHandler()
+        handler.setFormatter(LogFormatter(use_color(sys.stderr, cfg.color)))
         logging.basicConfig(
             level=logging.CRITICAL + 1
             if cfg.log_level == "quiet"
             else cfg.log_level.upper(),
-            format="%(asctime)s  %(message)s",
-            datefmt="%H:%M:%S",
+            handlers=[handler],
         )
         with message_lock(cfg.messages):
             run(cfg)
