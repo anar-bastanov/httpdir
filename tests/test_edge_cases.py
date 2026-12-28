@@ -77,8 +77,16 @@ def test_invalid_paths(shared_dir):
     f.touch()
     for args in [
         ["-d", str(f)],
+        ["-d", str(f / "inbox")],
         [str(shared_dir / "missing")],
         ["--messages", str(shared_dir)],
+        ["--messages", str(f / "notes")],
+        [
+            "--messages",
+            str(shared_dir / "notes"),
+            "-d",
+            str(shared_dir / "notes/inbox"),
+        ],
     ]:
         with pytest.raises(SystemExit):
             parse(args)
@@ -274,6 +282,32 @@ def test_collision_on_last_chunk(shared_dir, policy, separate_servers):
     assert not list(shared_dir.rglob(".httpdir-*"))
 
 
+def test_long_duplicate_names(shared_dir):
+    user = Browser(create_app(Config(shared_dir, shared_dir)))
+    stem = "a" * 247
+    name = stem + "🌐.txt"
+    (shared_dir / name).write_bytes(b"first")
+    for n in (1, 2):
+        data = bytes([n])
+        response = user.put(user.start(name, 1), data)
+        saved = f"{stem} ({n}).txt"
+        assert response.json["saved"] == saved
+        assert (shared_dir / saved).read_bytes() == data
+    assert (shared_dir / name).read_bytes() == b"first"
+
+
+def test_file_replaces_inbox(shared_dir):
+    inbox = shared_dir / "Received"
+    user = Browser(create_app(Config(shared_dir, inbox)))
+    key = user.start("hello", 2)
+    inbox.write_bytes(b"original")
+    assert user.put(key, b"hi").status_code == 409
+    assert user.post("uploads", name="file", size=2).status_code == 409
+    assert inbox.read_bytes() == b"original"
+    assert not user.session.uploads
+    assert not list(shared_dir.glob(".httpdir-*"))
+
+
 def test_deleted_inbox_between_uploads(shared_dir):
     inbox = shared_dir / "Received"
     user = Browser(create_app(Config(shared_dir, inbox)))
@@ -363,6 +397,12 @@ def test_share_link_without_trailing_slash(shared_dir):
     assert response.status_code == 308
     assert response.location == prefix
     assert client.get(response.location).status_code == 200
+
+    response = client.get(prefix + "report.pdf")
+    assert response.status_code == 404
+    assert "Appending a filename" in response.json["error"]
+    assert prefix.encode() not in response.data
+    assert not app.extensions["httpdir"].history
 
     for path in ("/", "/s/expired/"):
         page = client.get(path, headers={"Accept": "text/html"})

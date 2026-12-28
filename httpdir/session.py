@@ -192,6 +192,26 @@ class Session:
             if self.cfg.once and self.stop_at is None:
                 self.stop_at = time.monotonic() + 1.5
 
+    def send_text(self, device, text):
+        with self.lock:
+            self.check_transfer()
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > 65536
+            ):
+                abort(400, "Enter between 1 and 65,536 characters.")
+
+            note = {
+                "id": token(),
+                "owner": device.id,
+                "name": device.name,
+                "time": now(),
+                "text": text,
+            }
+            self.update_notes([note, *self.notes[:99]])
+            self.done(device, "Text", "Message", len(text))
+
     def update_notes(self, notes):
         path = self.cfg.messages
         if path:
@@ -236,6 +256,32 @@ class Session:
             path, identity = self.storage.temporary(dest)
             self.uploads[key] = Upload(path, identity, name, size, device.id)
             return key
+
+    def receive(self, device, name, size, stream):
+        """A single PUT has no resume token, so discard unfinished uploads."""
+        with self.lock:
+            key = self.begin(device, name, size)
+            self.busy += 1
+        try:
+            if not size:
+                return self.append(device, key, 0, b"")
+            offset = 0
+            while True:
+                chunk = stream.read(min(CHUNK, size - offset))
+                if not chunk and offset < size:
+                    abort(400, "Incomplete upload.")
+                result = self.append(device, key, offset, chunk)
+                if result["saved"]:
+                    return result
+                offset = result["offset"]
+        finally:
+            with self.lock:
+                self.busy -= 1
+                self.touch()
+                item = self.uploads.get(key)
+                if item:
+                    item.discard()
+                    del self.uploads[key]
 
     @contextmanager
     def _upload(self, device, key):

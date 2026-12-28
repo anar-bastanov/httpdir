@@ -1,12 +1,15 @@
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from werkzeug.exceptions import BadRequest, NotFound, abort
+
+from .config import existing_ancestor
 
 BLOCK = 256 * 1024
 TEMP = ".httpdir-"
@@ -48,6 +51,27 @@ def regular(info):
         getattr(info, "st_file_attributes", 0)
         & stat.FILE_ATTRIBUTE_REPARSE_POINT
     )
+
+
+def candidate_paths(dest):
+    """Leave room for the counter without splitting a Unicode character."""
+    yield dest
+    if os.name == "nt":
+        encoding, limit = "utf-16-le", 255 * 2
+    else:
+        encoding = sys.getfilesystemencoding()
+        limit = os.pathconf(dest.parent, "PC_NAME_MAX")
+        if limit < 0:
+            limit = sys.maxsize
+
+    stem, suffix = dest.stem, dest.suffix
+    for n in range(1, 10000):
+        counter = f" ({n})"
+        if len((stem[:1] + counter + suffix).encode(encoding)) > limit:
+            stem, suffix = dest.name, ""
+        while stem and len((stem + counter + suffix).encode(encoding)) > limit:
+            stem = stem[:-1]
+        yield dest.with_name(stem + counter + suffix)
 
 
 class Storage:
@@ -121,6 +145,9 @@ class Storage:
         folder, info = self.lookup(rel)
         if not stat.S_ISDIR(info.st_mode):
             raise NotFound()
+        return self.directory_entries(folder)
+
+    def directory_entries(self, folder):
         return [
             {
                 "name": p.name,
@@ -176,7 +203,7 @@ class Storage:
     def target(self, name, *, create=False):
         names = parts(name, writing=True)
         path = self.cfg.destination
-        if path.resolve() != path:
+        if path.resolve() != path or not existing_ancestor(path).is_dir():
             abort(409, "The upload directory has changed.")
         if create:
             path.mkdir(parents=True, exist_ok=True)
@@ -196,10 +223,7 @@ class Storage:
 
     def temporary(self, target):
         """Stage on the target filesystem without creating empty folders."""
-        folder = target.parent
-        while folder != folder.parent and not folder.exists():
-            folder = folder.parent
-
+        folder = existing_ancestor(target.parent)
         with tempfile.NamedTemporaryFile(
             prefix=TEMP, dir=folder, delete=False
         ) as f:
@@ -211,12 +235,7 @@ class Storage:
         if self.cfg.collision == "overwrite":
             return self._replace(temp, dest)
 
-        for n in range(10000):
-            candidate = (
-                dest
-                if not n
-                else dest.with_name(f"{dest.stem} ({n}){dest.suffix}")
-            )
+        for candidate in candidate_paths(dest):
             if candidate in self.cfg.protected:
                 continue
 

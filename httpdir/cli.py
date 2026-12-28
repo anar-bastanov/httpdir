@@ -4,14 +4,16 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urljoin
 
 import segno
 from cheroot.errors import FatalSSLAlert
-from cheroot.server import HTTPConnection
+from cheroot.server import HTTPConnection, HTTPRequest
 from cheroot.ssl.builtin import BuiltinSSLAdapter
 from cheroot.wsgi import Server
 
@@ -23,7 +25,76 @@ from .interfaces import disconnected
 log = logging.getLogger("httpdir")
 
 
+class Request(HTTPRequest):
+    def read_request_headers(self):
+        if not super().read_request_headers():
+            return False
+        if self.server.max_request_body_size <= CHUNK:
+            return True
+        length = self.inheaders.get(b"Content-Length", b"0")
+        if self.chunked_read or not length.isdigit():
+            self.simple_response("400 Bad Request", "Use Content-Length.")
+            return False
+        if int(length) > CHUNK and self.method != b"PUT":
+            self.simple_response("413 Request Entity Too Large")
+            return False
+        return True
+
+    def send_headers(self):
+        """Avoid Cheroot draining a rejected body into a single buffer."""
+        remaining = getattr(self.rfile, "remaining", 0)
+        if remaining > CHUNK or (remaining and int(self.status[:3]) >= 400):
+            self.close_connection = True
+        super().send_headers()
+
+    def respond(self):
+        super().respond()
+        if self.close_connection:
+            self._drain(getattr(self.rfile, "remaining", 0))
+
+    def simple_response(self, status, msg=""):
+        """Cheroot can reject a large request before respond() runs."""
+        super().simple_response(status, msg)
+        if status.startswith("413"):
+            with suppress(ValueError):
+                self._drain(int(self.inheaders.get(b"Content-Length", 0)))
+
+    def _drain(self, remaining):
+        if remaining <= 0:
+            return
+
+        # Unread data can reset the socket before the client sees the error.
+        deadline = time.monotonic() + 1
+        with suppress(OSError):
+            while remaining and (timeout := deadline - time.monotonic()) > 0:
+                self.conn.socket.settimeout(timeout)
+                data = self.conn.rfile.read1(min(remaining, 65536))
+                if not data:
+                    break
+                remaining -= len(data)
+
+
+class Connection(HTTPConnection):
+    RequestHandlerClass = Request
+
+    def communicate(self):
+        if self.server.ssl_adapter and self.ssl_env is None:
+            try:
+                self.socket.settimeout(8)
+                self.socket.do_handshake()
+                self.socket.settimeout(self.server.timeout)
+                self.ssl_env = self.server.ssl_adapter.get_environ(self.socket)
+            except OSError as error:
+                log.debug(
+                    "%s TLS handshake ended: %s", self.remote_addr, error
+                )
+                return False
+        return super().communicate()
+
+
 class HTTPServer(Server):
+    ConnectionClass = Connection
+
     def error_log(self, msg="", level=logging.INFO, traceback=False):
         log.log(
             level,
@@ -100,6 +171,8 @@ def interfaces():
 def print_links(cfg, networks, urls):
     for name, url in zip(networks.values(), urls):
         print("  Share     ", f"{name}  {url}" if name else url)
+        if cfg.authless:
+            print("  Direct    ", urljoin(url, "/"))
 
     if len(urls) > 1 and cfg.qr not in ("none", "all"):
         print(
@@ -132,22 +205,6 @@ class TLSAdapter(BuiltinSSLAdapter):
             ), None
         except OSError as error:
             raise FatalSSLAlert(*error.args) from error
-
-
-class TLSConnection(HTTPConnection):
-    def communicate(self):
-        if self.ssl_env is None:
-            try:
-                self.socket.settimeout(8)
-                self.socket.do_handshake()
-                self.socket.settimeout(self.server.timeout)
-                self.ssl_env = self.server.ssl_adapter.get_environ(self.socket)
-            except OSError as error:
-                log.debug(
-                    "%s TLS handshake ended: %s", self.remote_addr, error
-                )
-                return False
-        return super().communicate()
 
 
 def tls_adapter(cfg, ips):
@@ -235,6 +292,8 @@ def _print_startup(cfg, session, admin):
         print("  Sharing   ", cfg.source)
     if cfg.uploads:
         print("  Receiving ", cfg.destination)
+    if cfg.authless and cfg.pin:
+        print("  Use the PIN as the HTTP Basic password for direct access.")
     if not cfg.https:
         print("  HTTP is unencrypted. Use only on a trusted network.")
     if cfg.collision == "overwrite" and cfg.uploads:
@@ -264,9 +323,10 @@ def run(cfg):
     )
     server.max_request_header_size = 32768
     server.max_request_body_size = CHUNK
+    if cfg.authless and cfg.uploads:
+        server.max_request_body_size = max(CHUNK, cfg.max_size or 2**53 - 1)
 
     if cfg.https:
-        server.ConnectionClass = TLSConnection
         server.ssl_adapter = tls_adapter(cfg, [*networks, local])
 
     try:
@@ -284,10 +344,9 @@ def run(cfg):
     try:
         port = server.bind_addr[1]
         scheme = "https" if cfg.https else "http"
-        urls = [
+        session.urls = [
             f"{scheme}://{ip}:{port}/s/{session.share}/" for ip in networks
         ]
-        session.urls = urls
         session.networks = networks
         admin = f"{scheme}://{local}:{port}/host/{session.admin}"
 

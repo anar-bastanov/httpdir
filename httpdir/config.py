@@ -40,6 +40,11 @@ class Config:
     open: bool = False
     log_level: str = "info"
     protected: set[Path] = field(default_factory=set)
+    authless: bool = False
+
+    @property
+    def text_only(self):
+        return self.text and not (self.downloads or self.uploads)
 
 
 def size(value):
@@ -82,7 +87,7 @@ def _parser():
     parser = argparse.ArgumentParser(
         prog="httpdir",
         usage="%(prog)s [path] [options]",
-        description="Share with browsers on your LAN.",
+        description="Share files and text on your LAN.",
         formatter_class=partial(argparse.HelpFormatter, max_help_position=30),
         allow_abbrev=False,
     )
@@ -173,6 +178,11 @@ def _parser():
         default="0.0.0.0",
         help="IPv4 address or hostname (default: 0.0.0.0)",
     )
+    network.add_argument(
+        "--authless",
+        action="store_true",
+        help="allow direct transfers without a browser session",
+    )
     network.add_argument("--pin", help="require a PIN of 4 to 12 digits")
     network.add_argument(
         "--pin-limit",
@@ -258,6 +268,12 @@ def _transfers(parser, args):
     del args.only, args.disabled
 
 
+def existing_ancestor(path):
+    while path != path.parent and not path.exists():
+        path = path.parent
+    return path
+
+
 def parse(argv=None):
     """Validate command-line options and resolve the session paths."""
     parser = _parser()
@@ -292,11 +308,7 @@ def parse(argv=None):
     cfg = Config(**vars(args))
     if cfg.downloads and not (cfg.source.is_dir() or cfg.source.is_file()):
         parser.error("source must be a file or directory")
-    if (
-        cfg.uploads
-        and cfg.destination.exists()
-        and not cfg.destination.is_dir()
-    ):
+    if cfg.uploads and not existing_ancestor(cfg.destination).is_dir():
         parser.error("destination must be a directory")
 
     for name in ("cert", "key", "messages"):
@@ -309,11 +321,15 @@ def parse(argv=None):
             path in cfg.protected
             or path == cfg.source
             or path == cfg.destination
+            or (cfg.uploads and path in cfg.destination.parents)
         ):
             parser.error(f"conflicting path for --{name}")
         if name != "messages" and not path.is_file():
             parser.error(f"missing --{name} file")
-        if name == "messages" and path.exists() and not path.is_file():
+        if name == "messages" and (
+            (path.exists() and not path.is_file())
+            or not existing_ancestor(path.parent).is_dir()
+        ):
             parser.error("--messages requires a file path")
         setattr(cfg, name, path)
         cfg.protected.add(path)

@@ -4,6 +4,7 @@ import stat
 import time
 from functools import lru_cache
 from importlib.resources import files
+from urllib.parse import quote
 
 import segno
 from flask import (
@@ -20,7 +21,7 @@ from werkzeug.exceptions import HTTPException
 
 from . import __version__
 from .config import CHUNK, MIB
-from .session import Device, Session, now, token
+from .session import Device, Session, token
 
 log = logging.getLogger("httpdir")
 
@@ -128,6 +129,8 @@ def create_app(cfg):
         response = e.get_response()
         response.data = app.json.dumps({"error": e.description})
         response.content_type = "application/json"
+        if e.code == 401 and request.endpoint == "direct":
+            response.headers["WWW-Authenticate"] = 'Basic realm="httpdir"'
         return response
 
     @app.errorhandler(OSError)
@@ -142,22 +145,31 @@ def create_app(cfg):
 
     @app.before_request
     def authorize():
-        if not request.endpoint:
+        is_direct = request.endpoint == "direct"
+        if request.method in ("GET", "HEAD") and request.path == prefix[:-1]:
+            return redirect(prefix, code=308)
+        if not request.endpoint or (
+            is_direct and request.path.startswith(prefix)
+        ):
             if request.method in ("GET", "HEAD"):
-                if request.path == prefix.rstrip("/"):
-                    return redirect(prefix, code=308)
-                if request.accept_mimetypes.best == "text/html":
-                    return Response(
-                        "httpdir received your request, but this link is "
-                        "invalid or expired. Scan the current QR code or "
-                        "open the complete Share link from the terminal.",
-                        status=404,
-                        mimetype="text/plain",
+                if request.path.startswith(prefix):
+                    message = (
+                        "Open the Share link in a browser. Appending a "
+                        "filename to it does not create a download link."
                     )
+                    g.activity = "Unknown path under Share link"
+                else:
+                    message = (
+                        "This link is invalid or expired. Scan the current "
+                        "QR code or open the Share link from the terminal."
+                    )
+                if request.accept_mimetypes.best == "text/html":
+                    return Response(message, status=404, mimetype="text/plain")
+                abort(404, message)
             abort(404)
 
         if request.method not in ("HEAD", "GET", "OPTIONS"):
-            if request.headers.get("X-Httpdir") != "1":
+            if not is_direct and request.headers.get("X-Httpdir") != "1":
                 abort(403)
             if request.headers.get("Origin") not in (
                 None,
@@ -169,7 +181,10 @@ def create_app(cfg):
             return
 
         with state.lock:
-            g.device = state.devices.get(request.cookies.get(cookie))
+            if is_direct:
+                g.device = Device(request.remote_addr, "Direct")
+            else:
+                g.device = state.devices.get(request.cookies.get(cookie))
             if request.remote_addr in state.blocked and not (
                 g.device and g.device.host
             ):
@@ -177,6 +192,11 @@ def create_app(cfg):
 
             if request.endpoint in ("index", "style", "script", "connect"):
                 return
+            if is_direct and cfg.pin:
+                auth = request.authorization
+                if not auth or auth.type != "basic":
+                    abort(401, "Supply the PIN as the HTTP Basic password.")
+                state.verify_pin(request.remote_addr, auth.password)
             if not g.device:
                 abort(401, "Connect first.")
             if state.stop_at and request.endpoint not in ("status", "listing"):
@@ -315,6 +335,7 @@ def create_app(cfg):
                 chunk=CHUNK,
                 limit=cfg.max_size,
                 once=cfg.once,
+                authless=cfg.authless,
                 host=user.host,
                 links=state.urls if user.host else [],
                 networks=state.networks if user.host else {},
@@ -365,6 +386,10 @@ def create_app(cfg):
                 }
         return {"ok": True}
 
+    def send_text(text):
+        state.send_text(g.device, text)
+        g.activity = f"Send text ({len(text)} characters)"
+
     @app.post(prefix + "notes")
     def notes():
         if not cfg.text:
@@ -383,25 +408,7 @@ def create_app(cfg):
                     ]
                 )
             else:
-                state.check_transfer()
-                text = data.get("text")
-                if (
-                    not isinstance(text, str)
-                    or not text.strip()
-                    or len(text) > 65536
-                ):
-                    abort(400, "Enter between 1 and 65,536 characters.")
-
-                note = {
-                    "id": token(),
-                    "owner": g.device.id,
-                    "name": g.device.name,
-                    "time": now(),
-                    "text": text,
-                }
-                state.update_notes([note, *state.notes[:99]])
-                state.done(g.device, "Text", "Message", len(text))
-                g.activity = f"Send text ({len(text)} characters)"
+                send_text(data.get("text"))
         return {"ok": True}
 
     @app.get(prefix + "list")
@@ -463,13 +470,18 @@ def create_app(cfg):
 
         relative = request.args.get("path")
         preview = request.args.get("preview")
-        if relative:
-            action = "Preview" if preview else "Download"
-            g.activity = f"{action} {label(relative)}"
-
         path, info = store.lookup(relative)
+        return serve_file(path, info, preview)
+
+    def serve_file(path, info, preview=False):
         if not stat.S_ISREG(info.st_mode):
             abort(404)
+
+        action = "Preview" if preview else "Download"
+        if request.endpoint == "direct":
+            action = "Direct download"
+        name = path.relative_to(store.root).as_posix()
+        g.activity = f"{action} {label(name)}"
 
         mime = (
             PREVIEWS.get(path.suffix.lower()[1:])
@@ -523,7 +535,9 @@ def create_app(cfg):
             if request.method == "GET":
                 del state.tickets[key]
 
-        paths = ticket[2]
+        return serve_zip(ticket[2])
+
+    def serve_zip(paths):
         g.activity = "Download ZIP " + ", ".join(
             label(p or "/") for p in paths[:3]
         )
@@ -535,6 +549,83 @@ def create_app(cfg):
             'attachment; filename="httpdir.zip"'
         )
         return tracked(response, "httpdir.zip")
+
+    def direct_upload(name):
+        if request.content_length is None:
+            abort(411, "Send a file with a known length.")
+        if request.headers.get("Content-Range"):
+            abort(400, "Send the complete file in one request.")
+        g.activity = "Direct upload " + label(name)
+        request.max_content_length = request.content_length
+        result = state.receive(
+            g.device, name, request.content_length, request.stream
+        )
+        saved = label(result["saved"])
+        g.activity = f"Direct upload {saved} ({result['offset']} bytes)"
+        return result, 201
+
+    def direct_text():
+        if not cfg.text:
+            abort(403)
+        if request.method == "POST":
+            try:
+                text = request.get_data(cache=False).decode("utf-8")
+            except UnicodeDecodeError:
+                abort(400, "Send UTF-8 text.")
+            send_text(text)
+            return "", 201
+
+        g.activity = "Read text"
+        with state.lock:
+            if not state.notes:
+                return "", 204
+            return Response(state.notes[0]["text"], mimetype="text/plain")
+
+    def direct(relative=""):
+        if request.method == "PUT":
+            if not cfg.uploads:
+                abort(403)
+            return direct_upload(relative)
+
+        if request.method == "POST" or (
+            not relative
+            and (
+                "text" in request.args or (cfg.text_only and not request.args)
+            )
+        ):
+            return direct_text()
+
+        if not cfg.downloads:
+            abort(403)
+        name = relative.removesuffix("/")
+        if "zip" in request.args:
+            paths = request.args.getlist("zip")
+            if paths == [""]:
+                return serve_zip([name])
+            if name or "" in paths:
+                abort(400, "List ZIP selections relative to the share root.")
+            return serve_zip(paths)
+
+        if not relative and store.single:
+            name = cfg.source.name
+        path, info = store.lookup(name)
+        if stat.S_ISDIR(info.st_mode):
+            g.activity = "Direct listing " + label(name or "/")
+            entries = store.directory_entries(path)
+            base = "/" + (quote(name) + "/" if name else "")
+            for entry in entries:
+                suffix = "/" if entry["folder"] else ""
+                entry["url"] = base + quote(entry["name"]) + suffix
+            return jsonify(entries)
+        if relative.endswith("/"):
+            abort(404)
+        return serve_file(path, info)
+
+    if cfg.authless:
+        app.add_url_rule("/", view_func=direct, methods=["GET", "POST"])
+        app.add_url_rule(
+            "/<path:relative>", view_func=direct, methods=["GET", "PUT"]
+        )
 
     @app.post(prefix + "uploads")
     def begin():

@@ -1,13 +1,11 @@
 # httpdir
 
-Like `python -m http.server`, but you can send files back, download selected files and folders as a ZIP, and share text.
-
-Share a file or directory on your local network. All you need on the other end is a browser.
+Like `python -m http.server`, but you can send files back, share text and download selected files and folders as a ZIP.
 
 ## Requirements
 
 * Python 3.11 or newer on the host
-* Both devices on the same network
+* Devices on the same local network
 
 ## Installation
 
@@ -17,60 +15,51 @@ Install from [PyPI](https://pypi.org/project/httpdir/) with `pip`.
 python -m pip install httpdir
 ```
 
-For an isolated installation, use `pipx install httpdir` instead.
-
-To skip installation, download `httpdir.pyz` from [Releases](https://github.com/anar-bastanov/httpdir/releases/latest).
+Alternatively, use `pipx install httpdir` or download [`httpdir.pyz`](https://github.com/anar-bastanov/httpdir/releases/latest).
 
 ## Usage
 
-From the directory you want to share, run
+Run this in the directory you want to share.
 
 ```bash
 python -m httpdir
 ```
 
-If you installed with `pipx`, use `httpdir` instead of `python -m httpdir`. For the portable version, use `python httpdir.pyz`.
+For `pipx`, replace `python -m httpdir` with `httpdir`. For the portable version, use `python httpdir.pyz`.
 
-On the other device, scan the QR code or open the **Share** link. Press `Ctrl+C` on the host to stop the server.
+Scan the QR code with your phone or open the **Share** link in a browser. Keep the **Host only** link private. Press `Ctrl+C` to stop sharing.
 
-* **Files** — Preview files, upload several at once or download a selection as a ZIP.
-* **Text** — Send links, commands and code snippets in either direction.
-* **Transfers** — Pause, resume or cancel uploads while the tab stays open.
-
-Uploads go to `Received` inside the shared directory by default. Use `-d` to save them elsewhere.
-
-Use `--open` to manage connected devices and switch QR codes on the host page. Keep the **Host only** link private.
-
-> Anyone on your network with the **Share** link can read shared text and download files in the shared directory, including uploads saved there. Use a trusted network, as HTTP is unencrypted by default.
-
-## Examples
+By default, uploads go to `Received` inside the shared directory, so anyone with the **Share** link can download them. Use `-d` to save them elsewhere.
 
 ```bash
-# Share one file and stop after it is downloaded
+# Share photos and save incoming files separately
+python -m httpdir ./Photos -d ./Inbox
+
+# Collect files without sharing any
+python -m httpdir --only-upload -d ./Inbox
+
+# Copy text between devices
+python -m httpdir --only-text --open
+
+# Share one file and stop after the first download
 python -m httpdir report.pdf --only-download --once
-
-# Share one directory and receive files in another
-python -m httpdir ./shared -d ./inbox
-
-# Accept uploads and text without sharing files
-python -m httpdir --no-download -d ./photos --max-size 500M
-
-# Exchange text and stop after 15 minutes of inactivity
-python -m httpdir --only-text --open --timeout 15m
 ```
 
-See `python -m httpdir --help` for all options.
+For transfers without a browser, add `--authless`. Anyone who can reach the **Direct** address can use it unless you set `--pin`.
+
+```bash
+# On the host
+python -m httpdir ./Photos --only-download --authless
+
+# On another computer, replace http://HOST:PORT/ with the Direct address
+curl -f "http://HOST:PORT/?zip" -o photos.zip
+```
+
+HTTP is unencrypted by default. See the [usage guide](https://github.com/anar-bastanov/httpdir/blob/main/docs/USAGE.md) for HTTPS, permissions and the full list of options.
 
 ## Development
 
-Run the server tests from the repository root in a virtual environment.
-
-```bash
-python -m pip install -e ".[test]"
-python -m pytest -q
-```
-
-See [CONTRIBUTING.md](https://github.com/anar-bastanov/httpdir/blob/main/CONTRIBUTING.md) for browser tests and pull requests.
+See [CONTRIBUTING.md](https://github.com/anar-bastanov/httpdir/blob/main/CONTRIBUTING.md) for setup and tests.
 
 ## License
 

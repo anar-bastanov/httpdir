@@ -16,7 +16,7 @@ from urllib.request import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def smoke(command, tls=False):
+def smoke(command, tls=False, authless=False):
     print("Testing", command, flush=True)
     with (ROOT / "pyproject.toml").open("rb") as manifest:
         project = tomllib.load(manifest)["project"]
@@ -40,6 +40,7 @@ def smoke(command, tls=False):
                 "--timeout",
                 "15",
                 "--once",
+                *(["--authless"] if authless else []),
                 *(["--https"] if tls else []),
             ],
             stdout=subprocess.PIPE,
@@ -54,6 +55,8 @@ def smoke(command, tls=False):
                     links["host"] = line.split()[-1]
                 if "  Share " in line:
                     links["guest"] = line.split()[-1]
+                if "  Direct " in line:
+                    links["direct"] = line.split()[-1]
                 if "Ready." in line:
                     break
             client = build_opener(
@@ -86,7 +89,22 @@ def smoke(command, tls=False):
             ) == {"ok": True}
             status = json.loads(read(root + "status"))
             assert status["host"] and status["version"] == project["version"]
-            assert read(root + "file?path=sample.txt") == b"sample"
+            assert status["authless"] == authless
+            if authless:
+                direct = links["direct"]
+                assert direct == root.split("/s/")[0] + "/"
+                guest = build_opener(
+                    HTTPSHandler(context=ssl._create_unverified_context())
+                )
+                with guest.open(direct, timeout=5) as response:
+                    entry = json.load(response)[0]
+                assert entry["url"] == "/sample.txt"
+                with guest.open(direct + "sample.txt", timeout=5) as response:
+                    assert response.read() == b"sample"
+                    assert "Set-Cookie" not in response.headers
+            else:
+                assert "direct" not in links
+                assert read(root + "file?path=sample.txt") == b"sample"
             assert server.wait(timeout=9) == 0
         finally:
             if server.poll() is None:
@@ -97,5 +115,5 @@ def smoke(command, tls=False):
 
 if __name__ == "__main__":
     smoke([sys.executable, "-I", "-S", str(ROOT / "dist" / "httpdir.pyz")])
-    smoke([sys.executable, "-I", "-m", "httpdir"], tls=True)
+    smoke([sys.executable, "-I", "-m", "httpdir"], tls=True, authless=True)
     print("Packaged server checks passed.")
