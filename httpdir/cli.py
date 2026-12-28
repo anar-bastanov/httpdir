@@ -169,7 +169,9 @@ def interfaces():
 
 
 def print_links(cfg, networks, urls):
-    for name, url in zip(networks.values(), urls):
+    for index, (name, url) in enumerate(zip(networks.values(), urls)):
+        if index and cfg.authless:
+            print()
         print("  Share     ", f"{name}  {url}" if name else url)
         if cfg.authless:
             print("  Direct    ", urljoin(url, "/"))
@@ -286,24 +288,34 @@ def message_lock(path):
 
 
 def _print_startup(cfg, session, admin):
-    print(f"\n  httpdir {__version__}  /  Press Ctrl+C to stop\n")
+    print(f"\n  httpdir {__version__}  /  Press Ctrl+C to stop")
 
+    if cfg.downloads or cfg.uploads:
+        print()
     if cfg.downloads:
         print("  Sharing   ", cfg.source)
     if cfg.uploads:
         print("  Receiving ", cfg.destination)
+
+    notices = []
     if cfg.authless and cfg.pin:
-        print("  Use the PIN as the HTTP Basic password for direct access.")
+        notices.append(
+            "  Use the PIN as the HTTP Basic password for direct access."
+        )
     if not cfg.https:
-        print("  HTTP is unencrypted. Use only on a trusted network.")
+        notices.append("  HTTP is unencrypted. Use only on a trusted network.")
     if cfg.collision == "overwrite" and cfg.uploads:
-        print(
+        notices.append(
             "  Warning: uploads can replace existing files in the destination."
         )
+    if notices:
+        print()
+        print(*notices, sep="\n")
 
     print("\n  Host only ", admin)
+    print()
     print_links(cfg, session.networks, session.urls)
-    print("  Ready. Keep the host link private.", flush=True)
+    print("\n  Ready. Keep the host link private.\n", flush=True)
 
 
 def run(cfg):

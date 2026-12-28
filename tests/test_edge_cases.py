@@ -14,7 +14,7 @@ import pytest
 
 from httpdir import __version__
 from httpdir.app import create_app
-from httpdir.cli import addresses, message_lock, print_links
+from httpdir.cli import _print_startup, addresses, message_lock, print_links
 from httpdir.config import Config, parse
 from tools.check_release import version_for
 
@@ -113,6 +113,29 @@ def test_cli_options(shared_dir, capsys):
     assert parse(["-q"]).log_level == parse(["--quiet"]).log_level == "quiet"
     assert parse(["--pin", "0123"]).pin_limit == (5, 60)
     assert parse(["--pin", "0123", "--pin-limit", "2"]).pin_limit == (2, 60)
+
+
+def test_startup_output_is_grouped(shared_dir, capsys):
+    cfg = parse(
+        [str(shared_dir), "--authless", "--pin", "0123", "--qr", "none"]
+    )
+    networks = {"10.0.0.1": "Wi-Fi", "10.0.0.2": "Ethernet"}
+    urls = [f"http://{ip}:8000/s/key" for ip in networks]
+    session = type("Session", (), {"networks": networks, "urls": urls})
+    _print_startup(cfg, session, "http://127.0.0.1:8000/host")
+    output = capsys.readouterr().out
+    assert "\n\n\n" not in output and output.endswith("private.\n\n")
+    groups = [group.split("\n") for group in output.strip("\n").split("\n\n")]
+    assert [group[0].split()[0] for group in groups] == [
+        "httpdir",
+        "Sharing",
+        "Use",
+        "Host",
+        "Share",
+        "Share",
+        "Ready.",
+    ]
+    assert [line.split()[0] for line in groups[4]] == ["Share", "Direct"]
 
 
 @pytest.mark.parametrize("kind", ["upload", "download", "text"])

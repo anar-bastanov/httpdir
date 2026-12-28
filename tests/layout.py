@@ -51,6 +51,24 @@ CHECK = """() => {
   }
 
   const left = rect(document.querySelector("#all")).left;
+  const tabs = [...document.querySelectorAll("nav button")].filter(visible);
+  const separators = matchMedia("(width > 19.5rem)").matches;
+  tabs.forEach((tab, i) => {
+    const bar = getComputedStyle(tab, "::before").content !== "none";
+    if (bar !== (i > 0 && separators)) issues.add("tab separator");
+  });
+
+  const head = document.querySelector("section:not([hidden]) .page-head");
+  if (head) {
+    const title = rect(head.querySelector("h1"));
+    if (Math.abs(title.left - rect(head).left) > 1 ||
+        Math.abs(title.top - rect(head).top) > 1) issues.add("heading alignment");
+    const content = [...head.parentElement.children].find(node =>
+      node !== head && visible(node) && rect(node).height > 0);
+    const gap = parseFloat(getComputedStyle(head).marginBottom);
+    if (content && Math.abs(rect(content).top - rect(head).bottom - gap) > 1)
+      issues.add("heading spacing");
+  }
   for (const row of document.querySelectorAll("#rows .row")) {
     if (visible(row) && Math.abs(rect(row.firstChild).left - left) > 1) {
       issues.add("checkbox alignment");
@@ -66,6 +84,10 @@ def check_layout(page, root):
     page.evaluate("load('',true)")
     page.locator("#all").check()
     page.select_option("#sort", "-modified")
+    clear = page.locator("#clear")
+    clear.hover()
+    expect(clear).to_have_css("background-color", "rgba(0, 0, 0, 0)")
+    expect(clear).to_have_css("text-decoration-line", "underline")
     client = page.context.new_cdp_session(page)
     sizes = [
         (round(1280 / z), round(900 / z), z)

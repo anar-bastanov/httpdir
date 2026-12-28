@@ -94,6 +94,14 @@ def check_upload_restart(page, root, session):
     assert (root / "restart.txt").read_bytes() == payload
 
 
+def check_tab_focus(page):
+    page.press('[data-view="files"]', "Tab")
+    tab = page.locator('[data-view="text"]')
+    expect(tab).to_be_focused()
+    expect(tab).to_have_css("outline-style", "none")
+    expect(tab).to_have_css("text-decoration-line", "underline")
+
+
 def check_dialog_dismissal(pc):
     for trigger, selector in [("#invite", "#share"), ("#online", "#devices")]:
         dialog = pc.locator(selector)
@@ -148,7 +156,12 @@ def check_downloads(phone):
 
     phone.click("#clear")
     phone.locator(".entry").filter(has_text="Travel notes").click()
-    expect(phone.locator("#media pre")).to_have_text("Itinerary")
+    preview = phone.locator("#media pre")
+    expect(preview).to_have_text("Itinerary")
+    assert (
+        preview.bounding_box()["y"]
+        == phone.locator("#media").bounding_box()["y"]
+    )
     phone.touchscreen.tap(3, 3)
     expect(phone.locator("#preview")).to_be_hidden()
     expect(phone.locator("#media pre")).to_have_count(0)
@@ -221,6 +234,7 @@ def check_host_controls(pc):
 
     pc.click("#theme")
     pc.click('[data-view="activity"]')
+    expect(pc.locator("#activity h2")).to_have_count(0)
     expect(pc.locator("#history .line")).to_have_count(4)
     pc.screenshot(path="build/transfers.png", full_page=True)
 
@@ -328,6 +342,7 @@ def exercise(root):
                     "document.documentElement.scrollWidth<=innerWidth"
                 )
                 page.screenshot(path=f"build/{label}.png", full_page=True)
+                check_tab_focus(page)
 
             check_dialog_dismissal(pc)
             check_network_picker(pc, session)
