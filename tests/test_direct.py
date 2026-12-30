@@ -449,7 +449,10 @@ def test_direct_upload_server(shared_dir, tls, pin, empty):
     if empty:
         command.extend(["--max-size", "1"])
     with subprocess.Popen(
-        command, stdout=subprocess.PIPE, encoding="utf8"
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf8",
     ) as server:
         try:
             for line in server.stdout:
@@ -500,6 +503,10 @@ def test_direct_upload_server(shared_dir, tls, pin, empty):
                 assert response.status == 201
             assert (shared_dir / "sample.txt").read_bytes() == payload
             assert server.wait(timeout=6) == 0
+            output = server.stdout.read()
+            assert "  201 PUT  Direct upload " in output
+            assert output.endswith("\n\n  httpdir stopped.\n")
+            assert "\n\n\n" not in output
         finally:
             if server.poll() is None:
                 server.terminate()

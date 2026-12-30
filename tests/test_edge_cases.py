@@ -742,6 +742,7 @@ def test_second_server_same_directory(shared_dir, monkeypatch):
                 timeout=7,
             )
             assert another.returncode == 0 and url not in another.stdout
+            assert another.stdout.endswith("private.\n\n  httpdir stopped.\n")
             with urlopen(url, timeout=3) as page:
                 assert b"httpdir" in page.read()
         finally:

@@ -80,14 +80,29 @@ class LogFormatter(logging.Formatter):
     def __init__(self, color=False):
         super().__init__("%(asctime)s  %(message)s", "%H:%M:%S")
         self.paint = painter(color)
+        self.has_output = False
 
     def formatMessage(self, record):
+        self.has_output = True
         client, message = "", record.message
         if match := CLIENT.fullmatch(message):
             client, message = self.paint(match[1], CYAN), match[2]
         if record.levelno >= logging.ERROR:
             message = self.paint(message, RED)
         return f"{self.paint(record.asctime, DIM)}  {client}{message}"
+
+
+def _configure_logging(cfg):
+    formatter = LogFormatter(use_color(sys.stderr, cfg.color))
+    handler = logging.StreamHandler()
+    handler.setFormatter(formatter)
+    logging.basicConfig(
+        level=logging.CRITICAL + 1
+        if cfg.log_level == "quiet"
+        else cfg.log_level.upper(),
+        handlers=[handler],
+    )
+    return formatter
 
 
 class Request(HTTPRequest):
@@ -402,6 +417,7 @@ def _print_startup(cfg, session, admin):
 
 def run(cfg):
     """Serve until interrupted, idle or finished with a single transfer."""
+    formatter = _configure_logging(cfg)
     cfg.bind = socket.gethostbyname(cfg.bind)
     networks = addresses(cfg.bind, cfg.qr)
     local = "127.0.0.1" if cfg.bind == "0.0.0.0" else cfg.bind
@@ -445,6 +461,7 @@ def run(cfg):
         admin = f"{scheme}://{local}:{port}{session.host_path}"
 
         _print_startup(cfg, session, admin)
+        formatter.has_output = False
         if cfg.open:
             webbrowser.open(admin)
 
@@ -464,7 +481,9 @@ def run(cfg):
         server.stop()
         worker.join(3)
         session.sweep(shutdown=True)
-        print("\n  httpdir stopped.")
+        if formatter.has_output:
+            print()
+        print("  httpdir stopped.")
 
 
 def main(argv=None):
@@ -473,14 +492,6 @@ def main(argv=None):
 
     try:
         cfg = parse(argv)
-        handler = logging.StreamHandler()
-        handler.setFormatter(LogFormatter(use_color(sys.stderr, cfg.color)))
-        logging.basicConfig(
-            level=logging.CRITICAL + 1
-            if cfg.log_level == "quiet"
-            else cfg.log_level.upper(),
-            handlers=[handler],
-        )
         with message_lock(cfg.messages):
             run(cfg)
     except (OSError, ValueError, RuntimeError) as e:
