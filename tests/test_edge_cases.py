@@ -638,6 +638,8 @@ def test_https_with_idle_connection_and_rejected_certificate(shared_dir):
         "0",
         "--qr",
         "none",
+        "--color",
+        "never",
         "--timeout",
         "12",
     ]
@@ -691,7 +693,9 @@ def test_https_with_idle_connection_and_rejected_certificate(shared_dir):
                 server.wait(timeout=5)
 
 
-def test_second_server_same_directory(shared_dir):
+def test_second_server_same_directory(shared_dir, monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "1")
     command = [
         sys.executable,
         "-u",
@@ -702,6 +706,8 @@ def test_second_server_same_directory(shared_dir):
         "127.0.0.1",
         "--qr",
         "none",
+        "--color",
+        "never",
         "--timeout",
         "10",
         "--once",

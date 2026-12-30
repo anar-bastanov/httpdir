@@ -38,6 +38,8 @@ def smoke(command, tls=False, authless=False):
                 "0",
                 "--bind",
                 "127.0.0.1",
+                "--color",
+                "never",
                 "--timeout",
                 "15",
                 "--once",

@@ -434,6 +434,8 @@ def test_direct_upload_server(shared_dir, tls, pin, empty):
         "--only-upload",
         "--qr",
         "none",
+        "--color",
+        "never",
         "--once",
         "-d",
         str(shared_dir),
